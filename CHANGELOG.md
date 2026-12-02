@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.7.0] — 2026-12-02
 
 ### Added
 - **Project scripts:** app-specific setup and checks without app-specific code in JevClaude.
@@ -10,6 +10,9 @@ All notable changes to this project are documented here. The format follows [Kee
   - Scripts get `ANDROID_SERIAL` / `JEVCLAUDE_DEVICE` and `JEVCLAUDE_APP`.
   - **Off unless `jevclaude.config.yaml` lists allowed command patterns** (`scripts: { allow: [...] }`). Chaining, pipes, substitution and redirects are refused in plan commands.
 - **`## Hazırlık` / `## Setup` sections run first;** if one fails, the other tests are reported as not run, and cleanup still runs.
+
+### Fixed
+- **A timed-out project script no longer hangs the run on Linux.** Only `sh` was killed, and the commands it had started kept the output pipe open. The script now runs in its own process group, which is killed as a whole.
 
 ## [0.6.0] — 2026-12-02
 

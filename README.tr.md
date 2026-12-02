@@ -27,6 +27,8 @@ Hepsi akış bir kez yazıldıktan sonraki çalıştırma başına. Örneklem k�
 
 **0.4.0 — web sayfaları:** Chrome öndeyken sayfa içeriği Chrome DevTools üzerinden okunuyor (metinler, bağlantılar, butonlar, giriş kutuları). Böylece `see`, `tap`, `type` ve `expect` web sayfalarında da çalışıyor; Türkçe arama dahil örnek akış telefonda 6/6 geçti. Yeni `open:` adımı bir URL'yi ya da derin bağlantıyı doğrudan açıyor.
 
+**0.7.0 — her uygulamaya özel kontroller:** `Çalıştır:` ve `Kontrol: çalıştır …` ile projenin kendi script'leri (veritabanı, API, dosya, test verisi, giriş) plana girer; `## Hazırlık` bölümü en önce çalışır. Script'ler yalnızca `jevclaude.config.yaml` izin verirse çalışır.
+
 **0.6.0 — gerçek test listeleri:** `Komut:` (asistan uygulamaları), log ve yanıt süresi kontrolleri, cihaz ayarı değiştiren adımlar (bitince geri yüklenir), `Görsel:` ve `Elle:` maddeleri (asla "geçti" sayılmaz), Temizlik bölümleri. Gerçek bir 401 maddelik QA listesinde ölçüldü: çalıştırma başına ≈ 0,004 $ (Claude Code'un telefonu kendisi sürmesi 1,17 $), benzer süre, yanlış geçme yok.
 
 **0.5.0 — test planları:** Claude Code `CihazdaTestEdilecek.md` yazar, JevClaude onu tek çağrıda çalıştırır; fener, arama, alarm gibi durumlar doğrudan telefondan okunur. Gerçek telefonda CLI ile doğrulandı. Claude Code'un skill ile kendi başına plan yazıp `run_plan` çağırması henüz uçtan uca denenmedi.

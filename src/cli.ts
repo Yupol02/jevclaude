@@ -17,7 +17,7 @@ import type { Usage } from "./report/text.js";
 import { loadDotEnv, runFlow, snapshotText, writeCombinedHtml, writeJUnit } from "./session.js";
 import { doctor, init, setupAndroid, setupIos } from "./setup.js";
 
-const VERSION = "0.6.0";
+const VERSION = "0.7.0";
 
 const HELP = `jevclaude ${VERSION} — mobile app testing: Claude plans, Jev decides, the device runner executes.
 
