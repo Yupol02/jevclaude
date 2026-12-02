@@ -42,30 +42,40 @@ export interface ScriptResult {
   timedOut: boolean;
 }
 
-/** Run one command with `sh -c` in `cwd`; never throws. */
+/**
+ * Run one command with `sh -c` in `cwd`; never throws. The command gets its own process group, so a
+ * timeout kills everything it started: killing only `sh` left children (e.g. `sleep`) holding the
+ * output pipe open on Linux, and the run never finished.
+ */
 export function runScript(cmd: string, opts: { cwd: string; env: Record<string, string>; timeoutMs: number }): Promise<ScriptResult> {
   const t0 = performance.now();
   return new Promise((resolve) => {
-    const child = spawn("sh", ["-c", cmd], { cwd: opts.cwd, env: { ...process.env, ...opts.env } });
+    const child = spawn("sh", ["-c", cmd], { cwd: opts.cwd, env: { ...process.env, ...opts.env }, detached: true });
     let out = "";
+    let settled = false;
     const add = (b: Buffer) => {
       out = (out + b.toString("utf8")).slice(-4096);
     };
     child.stdout.on("data", add);
     child.stderr.on("data", add);
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
-    }, opts.timeoutMs);
-    const done = (code: number) => {
+    const done = (code: number, timedOut: boolean) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       resolve({ code, output: out.trim(), ms: Math.round(performance.now() - t0), timedOut });
     };
-    child.on("close", (code) => done(code ?? -1));
+    const timer = setTimeout(() => {
+      try {
+        if (child.pid) process.kill(-child.pid, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+      done(-1, true);
+    }, opts.timeoutMs);
+    child.on("close", (code) => done(code ?? -1, false));
     child.on("error", (e) => {
       out += String(e.message);
-      done(-1);
+      done(-1, false);
     });
   });
 }
