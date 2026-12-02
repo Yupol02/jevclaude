@@ -39,6 +39,14 @@ export const ConfigSchema = z
       })
       .strict()
       .optional(),
+    /**
+     * Commands plans may run on this computer (`Çalıştır:` / `Kontrol: çalıştır …`). Off unless listed.
+     * `*` is a wildcard: ["./scripts/*", "npm run seed"].
+     */
+    scripts: z
+      .object({ allow: z.array(z.string().min(1)).min(1), timeout_s: z.number().int().min(1).max(600).optional() })
+      .strict()
+      .optional(),
     cache: z.enum(["on", "off", "update"]).optional(),
     reports_dir: z.string().optional(),
   })
@@ -70,6 +78,7 @@ export function runnerConfigFrom(cfg: Config): Partial<RunnerConfig> {
   if (r.assert_timeout_ms !== undefined) out.assertTimeoutMs = r.assert_timeout_ms;
   if (r.wait_for_timeout_ms !== undefined) out.waitForTimeoutMs = r.wait_for_timeout_ms;
   if (r.max_scrolls !== undefined) out.maxScrolls = r.max_scrolls;
+  if (cfg.scripts) out.scripts = { allow: cfg.scripts.allow, timeoutMs: (cfg.scripts.timeout_s ?? 60) * 1000 };
   return out;
 }
 
@@ -86,5 +95,9 @@ runner:
   max_scrolls: ${DEFAULT_CONFIG.maxScrolls}            # swipes while searching for a target
   error_check: auto         # auto: ask Jev about errors only when an error hint is on screen · always: every action
 cache: on                   # on | off | update — replay cache in .jevclaude/cache
+# Commands a plan may run on this computer (test data, database/API checks). Off unless listed:
+# scripts:
+#   allow: ["./scripts/*", "npm run seed"]
+#   timeout_s: 60
 reports_dir: reports
 `;

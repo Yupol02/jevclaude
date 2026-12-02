@@ -3,11 +3,13 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import YAML from "yaml";
+import { loadConfig, runnerConfigFrom } from "./config.js";
 import { listDevices } from "./driver/select.js";
 import type { Platform } from "./driver/types.js";
 import { commandCheck, describeCommandCheck } from "./engine/command.js";
 import { describeStep, type Flow, loadFlowFile, parseFlow } from "./engine/flow.js";
 import type { RunResult } from "./engine/runner.js";
+import { scriptRefusal } from "./engine/scripts.js";
 import { exportMaestro, importMaestro } from "./maestro/convert.js";
 import { parsePlan } from "./plan/parse.js";
 import { readPlanText, runPlanFile } from "./plan/run.js";
@@ -156,6 +158,10 @@ async function cmdPlan(argv: string[]): Promise<number> {
     for (const t of plan.tests) {
       console.log(`## ${t.title}  (calls: ${t.flow.calls}, permission dialogs: ${t.flow.permissions})`);
       for (const step of t.flow.steps) {
+        if (typeof step === "object" && "script" in step) {
+          const refusal = scriptRefusal(step.script, runnerConfigFrom(loadConfig()).scripts);
+          if (refusal) console.log(`  ! not allowed to run: ${refusal}`);
+        }
         const check =
           typeof step === "object" && "command" in step
             ? ` → checks: ${step.verify === false ? "the plan's next lines" : describeCommandCheck(commandCheck(step.command))}`

@@ -26,6 +26,8 @@ export interface PlanTest {
   /** 1-based line of the heading. */
   line: number;
   flow: Flow;
+  /** "setup" runs first and, if it fails, the other tests don't run; "cleanup" always runs last. */
+  role?: "setup" | "cleanup";
 }
 
 export interface Plan {
@@ -36,6 +38,13 @@ export interface Plan {
 }
 
 export class PlanError extends Error {}
+
+/** `"npm run seed"` → `npm run seed` (a plan may quote the whole command, or put it in backticks). */
+const unquote = (s: string) =>
+  s
+    .trim()
+    .replace(/^["“«](.*)["”»]$/, "$1")
+    .trim();
 
 const QUOTE = /["“”«»]([^"“”«»]+)["“”«»]/g;
 const quotes = (s: string) => [...s.matchAll(QUOTE)].map((m) => m[1]!.trim()).filter(Boolean);
@@ -119,6 +128,19 @@ function deviceCheck(text: string): DeviceCheck | undefined {
 /** `Kontrol: …` → device check, see / not_see for quoted screen text, otherwise a Jev expectation. */
 export function parseCheck(text: string, optional: boolean): Step[] {
   const opt = optional ? { optional: true } : {};
+
+  // Project command: `çalıştır ./scripts/x.sh 42` · `… çıktı "OK"` · `… çıktı yok "HATA"` · `run ./x.sh output "OK"`
+  const run = text.match(/^\s*(?:çalıştır|calistir|run)\s+(.+)$/i);
+  if (run) {
+    const m = run[1]!.match(
+      /^(.*?)\s+(?:çıktı(?:sı|sında)?|ciktisi|cikti|output)(\s+(?:yok|has no|without|not))?\s+["“«]([^"”»]+)["”»]\s*(?:yok|içeriyor|var|contains)?\s*$/i,
+    );
+    if (m) {
+      const absent = Boolean(m[2]) || /\s(yok)\s*$/i.test(run[1]!);
+      return [{ script: unquote(m[1]!), output: m[3]!, ...(absent ? { absent: true } : {}), ...opt }];
+    }
+    return [{ script: unquote(run[1]!), ...opt }];
+  }
   const f0 = fold(withoutQuotes(text));
   const q0 = quotes(text);
 
@@ -270,6 +292,10 @@ function parseOne(text: string, optional: boolean, commandField?: string): Step[
   const check = text.match(/^(kontrol( et)?|dogrula|doğrula|beklenen|check|verify|expect|assert)\s*:\s*(.+)$/i);
   if (check) return parseCheck(check[3]!, optional);
 
+  // A project command on this computer (allowed in jevclaude.config.yaml): "Çalıştır: npm run seed"
+  const run = text.match(/^(çalıştır|calistir|run|script)\s*:\s*(.+)$/i);
+  if (run) return [{ script: unquote(run[2]!), ...opt }];
+
   // Checks only a screenshot can answer go to Claude; things the runner can't do go to a person.
   const review = text.match(/^(görsel|gorsel|visual|ekran görüntüsü|screenshot)\s*:\s*(.+)$/i);
   if (review) return [{ visual: review[2]!.trim() }];
@@ -420,7 +446,7 @@ export function parsePlan(text: string): Plan {
     const item =
       line.match(LIST_ITEM) ??
       line.match(
-        /^\s*((?:komut|command|söyle|soyle|say|hedef|goal|görsel|gorsel|visual|elle|manuel|manual|kontrol(?: et)?|doğrula|dogrula|check|verify)\s*:.+)$/i,
+        /^\s*((?:komut|command|söyle|soyle|say|hedef|goal|görsel|gorsel|visual|elle|manuel|manual|çalıştır|calistir|run|kontrol(?: et)?|doğrula|dogrula|check|verify)\s*:.+)$/i,
       );
     if (!item) return; // prose, titles and blank lines are notes
     const current = tests.at(-1);
@@ -475,8 +501,17 @@ export function parsePlan(text: string): Plan {
     });
   }
   // Cleanup sections ("## Temizlik" / "## Cleanup") always run last, after every other test.
-  const cleanup = (t: { title: string }) => /^(temizlik|cleanup|clean up|teardown|sonras[ıi])\b/i.test(t.title);
-  tests.sort((a, b) => Number(cleanup(a)) - Number(cleanup(b)));
+  const roleOf = (title: string): "setup" | "cleanup" | undefined =>
+    /^(haz[ıi]rl[ıi]k|setup|set up|before|[öo]nce)\b/i.test(title)
+      ? "setup"
+      : /^(temizlik|cleanup|clean up|teardown|sonras[ıi])\b/i.test(title)
+        ? "cleanup"
+        : undefined;
+  const order = (t: { title: string }) => {
+    const role = roleOf(t.title);
+    return role === "setup" ? 0 : role === "cleanup" ? 2 : 1;
+  };
+  tests.sort((a, b) => order(a) - order(b));
 
   return {
     app: app!,
@@ -493,7 +528,8 @@ export function parsePlan(text: string): Plan {
         permissions: dialogs ? "allow" : "stop",
         steps: t.steps,
       });
-      return { title: t.title, line: t.line, flow };
+      const role = roleOf(t.title);
+      return { title: t.title, line: t.line, flow, ...(role ? { role } : {}) };
     }),
   };
 }

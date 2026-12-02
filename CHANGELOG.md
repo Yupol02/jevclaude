@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Project scripts:** app-specific setup and checks without app-specific code in JevClaude.
+  - `Çalıştır: npm run seed` runs a command; `Kontrol: çalıştır ./scripts/db.sh orders çıktı "ID 42"` (or `çıktı yok "…"`, or the exit code alone) checks one. Use them for a database row, an API call, a file, test data or a login.
+  - Scripts get `ANDROID_SERIAL` / `JEVCLAUDE_DEVICE` and `JEVCLAUDE_APP`.
+  - **Off unless `jevclaude.config.yaml` lists allowed command patterns** (`scripts: { allow: [...] }`). Chaining, pipes, substitution and redirects are refused in plan commands.
+- **`## Hazırlık` / `## Setup` sections run first;** if one fails, the other tests are reported as not run, and cleanup still runs.
+
 ## [0.6.0] — 2026-12-02
 
 ### Added

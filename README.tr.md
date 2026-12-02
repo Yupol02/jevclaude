@@ -98,6 +98,7 @@ npx jevclaude plan CihazdaTestEdilecek.md           # çalıştırır (MCP: run_
 - **Loglar ve süre:** `Kontrol: log "TurnTiming" "yol=LOCAL"`, `Kontrol: log yok "Bulut kullan"`, `Kontrol: yanıt 1 sn içinde`. Loglar testin başından itibaren okunur, telefondaki log kaydı silinmez.
 - **Cihaz ayarı değiştiren adımlar:** `Uçak kipini aç`, `Wi-Fi'ı kapat`, `Parlaklığı %40 yap`, `Ekranı kilitle`, `"metin" metnini paylaş`. Plan bittiğinde değişen her ayar eski haline döner.
 - **Otomatikleşemeyenler sessizce geçilmez:** `Görsel: …` ekran görüntüsünü Claude'un değerlendirmesine bırakır, `Elle: …` sana yapılacaklar listesi olarak döner. Bu testler "geçti" değil "incelemede" (◐) sayılır.
+- **Projenin kendi script'leri:** Ekranda görünmeyen sonuçları (veritabanı kaydı, API isteği, dosya) ya da test verisi ve girişi `Çalıştır: ./scripts/jevclaude/seed.sh` ve `Kontrol: çalıştır ./scripts/jevclaude/db.sh orders çıktı "ID 42"` ile yaparsın. `## Hazırlık` bölümü en önce çalışır. Script'ler yalnızca `jevclaude.config.yaml` içinde `scripts: { allow: [...] }` ile izin verilirse çalışır.
 - **Telefon araması varsayılan olarak engellidir.** `izin: arama` yazmayan bir testte uygulama arama başlatırsa arama hemen kapatılır ve adım BLOCKED olur. `izin: arama` varsa arama, `Kontrol: arama başladı` doğrulanınca hemen kapatılır. Testten önce zaten süren bir aramaya dokunulmaz.
 
 MCP'yi elle eklemek istersen: `claude mcp add jevclaude -- npx -y jevclaude mcp`

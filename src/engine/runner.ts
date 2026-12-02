@@ -32,6 +32,7 @@ import {
 import { SelectorCache } from "./cache.js";
 import { commandCheck, describeCommandCheck } from "./command.js";
 import { describeStep, describeTarget, type Flow, interpolate, type Step, type Target } from "./flow.js";
+import { runScript, type ScriptPolicy, scriptRefusal } from "./scripts.js";
 
 export interface RunnerConfig {
   /**
@@ -76,6 +77,8 @@ export interface RunnerConfig {
   trace: boolean;
   /** Default retry window for `device:` checks (a flashlight or call can take a moment to change). */
   deviceTimeoutMs: number;
+  /** Commands plans may run on the computer (from jevclaude.config.yaml `scripts:`); undefined = off. */
+  scripts?: ScriptPolicy;
   /** Window for `device: { call: … }`: an assistant may ask, answer and dial before the call starts. */
   callTimeoutMs: number;
 }
@@ -411,6 +414,7 @@ export class Runner {
     if ("wait_for" in step) return this.see(step.wait_for, true, step.timeout ?? this.config.waitForTimeoutMs);
     if ("not_see" in step) return this.see(step.not_see, false, step.timeout ?? this.config.assertTimeoutMs);
     if ("expect" in step) return this.expect(step.expect, step.timeout ?? this.config.assertTimeoutMs);
+    if ("script" in step) return this.runProjectScript(step);
     if ("visual" in step) return new Outcome("review", "none", `for Claude: ${interpolate(step.visual, this.env)}`, { review: "visual" });
     if ("manual" in step) return new Outcome("review", "none", `for you: ${interpolate(step.manual, this.env)}`, { review: "manual" });
     if ("set" in step) {
@@ -680,6 +684,37 @@ export class Runner {
     return this.expect(
       `The app's latest reply properly handles the user's message "${text}": it answers the question or confirms the request was done (not an error, a refusal, a question back or an unrelated reply)`,
       timeoutMs,
+    );
+  }
+
+  /**
+   * A project command on this computer. ANDROID_SERIAL / JEVCLAUDE_DEVICE point `adb` in the script at
+   * the device under test; JEVCLAUDE_APP is the app's package; plan variables are passed through.
+   */
+  private async runProjectScript(step: { script: string; output?: string; absent?: boolean; timeout?: number }): Promise<Outcome> {
+    const cmd = interpolate(step.script, this.env).trim();
+    const refusal = scriptRefusal(cmd, this.config.scripts);
+    if (refusal) return new Outcome("blocked", "deterministic", refusal);
+    const env: Record<string, string> = {
+      JEVCLAUDE_DEVICE: this.driver.id,
+      JEVCLAUDE_APP: this.flow!.app,
+      ...(this.driver.platform === "android" ? { ANDROID_SERIAL: this.driver.id } : {}),
+    };
+    const r = await runScript(cmd, { cwd: process.cwd(), env, timeoutMs: step.timeout ?? this.config.scripts!.timeoutMs });
+    this.invalidate(); // a script may have changed what the app shows
+    const tail = r.output ? ` — output: ${r.output.slice(-300)}` : "";
+    if (r.timedOut) return new Outcome("failed", "deterministic", `timed out after ${(r.ms / 1000).toFixed(0)} s${tail}`);
+    if (r.code !== 0) return new Outcome("failed", "deterministic", `exited with ${r.code}${tail}`);
+    if (step.output !== undefined) {
+      const has = r.output.toLocaleLowerCase().includes(interpolate(step.output, this.env).toLocaleLowerCase());
+      if (has === Boolean(step.absent)) {
+        return new Outcome("failed", "deterministic", `output ${step.absent ? "contains" : "doesn't contain"} "${step.output}"${tail}`);
+      }
+    }
+    return new Outcome(
+      "passed",
+      "deterministic",
+      `ok in ${(r.ms / 1000).toFixed(1)} s${r.output ? `: ${r.output.split("\n").at(-1)!.slice(0, 120)}` : ""}`,
     );
   }
 

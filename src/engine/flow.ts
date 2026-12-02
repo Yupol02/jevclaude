@@ -40,6 +40,7 @@ export type Step =
   | { goal: string; max_steps?: number; optional?: boolean; timeout?: number }
   | { log: string; tag?: string; absent?: boolean; optional?: boolean; timeout?: number }
   | { response_within: number; optional?: boolean }
+  | { script: string; output?: string; absent?: boolean; optional?: boolean; timeout?: number }
   | { visual: string }
   | { manual: string }
   | { set: DeviceSet }
@@ -92,6 +93,11 @@ export const StepSchema: z.ZodType<Step> = z.lazy(() =>
      * logcat tag; `absent: true` checks the line never appeared.
      */
     z.object({ log: z.string().min(1), tag: z.string().min(1).optional(), absent: z.boolean().optional(), ...common }).strict(),
+    /**
+     * Run a project command on the computer (only if jevclaude.config.yaml allows it). Passes when it
+     * exits 0 and, with `output`, its output contains that text (`absent: true`: doesn't contain it).
+     */
+    z.object({ script: z.string().min(1), output: z.string().optional(), absent: z.boolean().optional(), ...common }).strict(),
     /** A check only a person or Claude can judge from a screenshot: the screenshot is queued for review, the run goes on. */
     z.object({ visual: z.string().min(1) }).strict(),
     /** Something the runner can't do (voice, headphones, real calls): listed for a person to do and mark. */
@@ -211,6 +217,7 @@ export function describeStep(step: Step): string {
   if ("command" in step) return `command "${step.command}"${opt}`;
   if ("goal" in step) return `goal "${step.goal}"${opt}`;
   if ("log" in step) return `log${step.absent ? " never has" : " has"} "${step.log}"${step.tag ? ` (tag ${step.tag})` : ""}${opt}`;
+  if ("script" in step) return `run ${step.script}${step.output ? ` → ${step.absent ? "no " : ""}"${step.output}"` : ""}${opt}`;
   if ("visual" in step) return `visual check: ${step.visual}`;
   if ("manual" in step) return `manual: ${step.manual}`;
   if ("set" in step) return `set ${Object.entries(step.set).map(([k, v]) => `${k} ${v}`)[0]}`;

@@ -89,8 +89,25 @@ export async function runPlan(plan: Plan, label: string, opts: PlanRunOptions = 
   // Leave the phone as we found it: settings a test may change are saved now and put back at the end.
   const saved = await driver.saveSettings?.().catch(() => undefined);
   let restored: string[] = [];
+  let setupFailed: string | undefined;
   try {
     for (const [i, test] of tests.entries()) {
+      if (setupFailed && test.role !== "cleanup") {
+        // A failed ## Hazırlık leaves the app in an unknown state: report the other tests as not run.
+        results.push({
+          flow: test.title,
+          app: plan.app,
+          device: driver.name,
+          status: "blocked",
+          steps: [
+            { index: 0, step: "not run", status: "skipped", decidedBy: "none", detail: `the setup section "${setupFailed}" failed`, ms: 0 },
+          ],
+          resumable: false,
+          crashes: [],
+          totalMs: 0,
+        });
+        continue;
+      }
       log(`▶ ${test.title}`);
       if (i > 0) await driver.recover?.().catch(() => false);
       const runner = new Runner(driver, jev, { config, log: (m) => log(`  ${m}`), cache });
@@ -110,6 +127,7 @@ export async function runPlan(plan: Plan, label: string, opts: PlanRunOptions = 
         };
       }
       results.push(r);
+      if (test.role === "setup" && r.status !== "passed" && r.status !== "review") setupFailed = test.title;
       for (const s of r.steps) {
         if (!s.shot) continue;
         const file = join(dir, `test-${String(i + 1).padStart(2, "0")}-step-${String(s.index + 1).padStart(2, "0")}.png`);
@@ -173,6 +191,8 @@ export function formatPlanReport(
     }
     if (r.status === "passed" || r.status === "review") continue;
     const stop = r.steps.findLast((s) => s.status !== "passed" && s.status !== "skipped" && !s.optional);
+    const notRun = !stop && r.steps[0]?.step === "not run" ? r.steps[0] : undefined;
+    if (notRun) lines.push(`    not run — ${notRun.detail}`);
     if (stop) {
       const meta = [s(stop.probability, "p"), stop.element ? `el=${JSON.stringify(stop.element)}` : ""].filter(Boolean).join(" ");
       lines.push(

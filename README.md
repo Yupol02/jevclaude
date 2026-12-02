@@ -151,8 +151,21 @@ npx jevclaude plan CihazdaTestEdilecek.md           # run it (MCP: run_plan)
 | `Kontrol: yanıt 1 sn içinde` | the reply to the last `Komut:` appeared within the limit (every command reports its reply time) |
 | `Kontrol: parlaklık %40` · `ses %50` · `telefon sessizde` · `rahatsız etme açık` · `mobil veri kapalı` · `konum açık` · `NFC açık` | device levels and switches, read from the phone |
 | `Uçak kipini aç` · `Wi-Fi'ı kapat` · `Parlaklığı %40 yap` · `Ekranı kilitle` · `"metin" metnini paylaş` · `Test bildirimi gönder: "…" "…"` | the test changes the device itself; the plan restores every changed setting at the end |
+| `Çalıştır: ./scripts/jevclaude/seed.sh` · `Kontrol: çalıştır ./scripts/jevclaude/db.sh orders çıktı "ID 42"` · `… çıktı yok "HATA"` | a project command on this computer: test data, login, or a check the screen can't show (database, API, files). Off unless `jevclaude.config.yaml` allows it; scripts get `ANDROID_SERIAL` and `JEVCLAUDE_APP` |
+| `## Hazırlık` / `## Setup` | runs first; if it fails, the other tests are reported as not run (cleanup still runs) |
 | `Görsel: maskot pervaneli şapka takıyor` | screenshot queued for Claude to judge; the test ends as "review", never "passed" |
 | `Elle: "Hey asistan" de, kilitliyken uyanmalı` | listed for a person (voice, headphones, real calls); never "passed" |
+
+**Project scripts are off by default.** A plan file must not be able to run commands on your computer on its own. Allow them per project, by pattern:
+
+```yaml
+# jevclaude.config.yaml
+scripts:
+  allow: ["./scripts/jevclaude/*", "npm run seed"]   # * is a wildcard
+  timeout_s: 60
+```
+
+Plan commands can't chain or redirect (`;`, `&&`, `|`, `$(…)`, `>`); that logic belongs inside the script.
 
 A line that matches no rule is an error with its line number, so a plan is never half-guessed. In particular, a goal such as "3 farklı rutin oluştur" is never silently turned into something: it must be written as screen steps or marked `Komut:`. The skill tells Claude to ask the user when a goal could mean either. All tests run even if one fails.
 
