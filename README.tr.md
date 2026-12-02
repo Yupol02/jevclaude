@@ -27,6 +27,8 @@ Hepsi akış bir kez yazıldıktan sonraki çalıştırma başına. Örneklem k�
 
 **0.4.0 — web sayfaları:** Chrome öndeyken sayfa içeriği Chrome DevTools üzerinden okunuyor (metinler, bağlantılar, butonlar, giriş kutuları). Böylece `see`, `tap`, `type` ve `expect` web sayfalarında da çalışıyor; Türkçe arama dahil örnek akış telefonda 6/6 geçti. Yeni `open:` adımı bir URL'yi ya da derin bağlantıyı doğrudan açıyor.
 
+**0.6.0 — gerçek test listeleri:** `Komut:` (asistan uygulamaları), log ve yanıt süresi kontrolleri, cihaz ayarı değiştiren adımlar (bitince geri yüklenir), `Görsel:` ve `Elle:` maddeleri (asla "geçti" sayılmaz), Temizlik bölümleri. Gerçek bir 401 maddelik QA listesinde ölçüldü: çalıştırma başına ≈ 0,004 $ (Claude Code'un telefonu kendisi sürmesi 1,17 $), benzer süre, yanlış geçme yok.
+
 **0.5.0 — test planları:** Claude Code `CihazdaTestEdilecek.md` yazar, JevClaude onu tek çağrıda çalıştırır; fener, arama, alarm gibi durumlar doğrudan telefondan okunur. Gerçek telefonda CLI ile doğrulandı. Claude Code'un skill ile kendi başına plan yazıp `run_plan` çağırması henüz uçtan uca denenmedi.
 
 **0.4.1 — ikinci telefon:** Akışlar Galaxy S23 FE'de değiştirilmeden çalıştırıldı. Bulunan hatalar düzeltildi: kayarak açılan ekranlarda (ör. Hesap Makinesi tuş takımı) erken dokunma, kaydırma bitmeden dokunma, Chrome'un otomatik çevirisiyle değişen bağlantı metinleri (bağlantılar artık gittiği adresi de taşıyor) ve her çalıştırmada biriken `adb forward` kayıtları. `expect:` artık p ≥ 0,75'te geçiyor.
