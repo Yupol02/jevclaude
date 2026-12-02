@@ -18,14 +18,19 @@ import { checkKind, type DeviceCheck, describeCheck, matches } from "../device/s
 import { type Driver, sleep } from "../driver/types.js";
 import type { JevAnswer, JevClient } from "../jev/client.js";
 import {
+  actionRiskQuestion,
   afterActionRequest,
   beforeActionRequest,
   candidatesFor,
+  goalOptions,
+  goalRequest,
   NONE_OPTION,
   optionKey,
   permissionButtonQuestion,
+  screenState,
 } from "../jev/questions.js";
 import { SelectorCache } from "./cache.js";
+import { commandCheck, describeCommandCheck } from "./command.js";
 import { describeStep, describeTarget, type Flow, interpolate, type Step, type Target } from "./flow.js";
 
 export interface RunnerConfig {
@@ -100,7 +105,8 @@ export const DEFAULT_CONFIG: RunnerConfig = {
   callTimeoutMs: 20_000,
 };
 
-export type StepStatus = "passed" | "failed" | "uncertain" | "blocked" | "skipped";
+/** "review": waits for Claude (a visual check with a screenshot) or a person (a manual step); never a pass. */
+export type StepStatus = "passed" | "failed" | "uncertain" | "blocked" | "skipped" | "review";
 export type DecidedBy = "deterministic" | "cache" | "jev" | "claude" | "none";
 
 export interface StepResult {
@@ -120,11 +126,14 @@ export interface StepResult {
   optional?: boolean;
   scrolls?: number;
   ms: number;
+  /** For "review" steps: who has to judge it. */
+  review?: "visual" | "manual";
   /** Screenshot after the step (trace mode / failure). Not serialised into report.json. */
   shot?: Buffer;
 }
 
-export type RunStatus = "passed" | "failed" | "uncertain" | "blocked" | "running";
+/** "review": every automated step passed, but some visual or manual steps still need a verdict. */
+export type RunStatus = "passed" | "failed" | "uncertain" | "blocked" | "running" | "review";
 
 export interface RunResult {
   flow: string;
@@ -140,6 +149,8 @@ export interface RunResult {
   totalMs: number;
   /** Things the runner did on its own that the reader should know (e.g. it ended a phone call). */
   notes?: string[];
+  /** The app's error-level log lines since the test started (only on non-passed runs; last 12). */
+  errorLog?: string[];
 }
 
 class Outcome {
@@ -179,6 +190,9 @@ export class Runner {
   private t0 = 0;
   /** A phone call was already going on when the flow started (then it's never ended by us). */
   private callAtStart = false;
+  /** When the last command was submitted, and how long its reply took to appear (ms). */
+  private lastSubmitAt?: number;
+  private lastResponseMs?: number;
 
   constructor(
     private readonly driver: Driver,
@@ -206,7 +220,7 @@ export class Runner {
   /** Start a flow and run until it ends or stops on a step that needs a decision. */
   async start(flow: Flow): Promise<RunResult> {
     this.flow = flow;
-    this.env = { ...flow.env, ...this.baseEnv };
+    this.env = { ...flow.env, ...(await this.deviceVariables()), ...this.baseEnv };
     this.queue = [...flow.steps];
     this.results = [];
     this.t0 = performance.now();
@@ -247,7 +261,7 @@ export class Runner {
       const result = await this.exec(step);
       this.results.push(result);
       this.log(`${result.status.padEnd(9)} ${result.step}${result.detail ? ` — ${result.detail}` : ""}`);
-      if (result.status === "passed" || result.optional) {
+      if (result.status === "passed" || result.status === "review" || result.optional) {
         this.queue.shift();
         if (typeof step === "object" && "if_visible" in step && result.status === "passed") {
           const branch = result.detail === "visible" ? step.then : (step.else ?? []);
@@ -276,7 +290,8 @@ export class Runner {
     const crashes = await this.driver.crashLogs(flow.app).catch(() => []);
     const stopped = this.queue.length > 0 ? this.results.at(-1) : undefined;
     let status: RunStatus = stopped ? (stopped.status as RunStatus) : "passed";
-    if (!stopped && this.results.some((r) => r.status !== "passed" && !r.optional)) status = "failed";
+    if (!stopped && this.results.some((r) => r.status !== "passed" && r.status !== "review" && !r.optional)) status = "failed";
+    if (status === "passed" && this.results.some((r) => r.status === "review")) status = "review";
     if (crashes.length && status === "passed") status = "failed";
 
     const remaining = stopped ? this.queue.slice(1) : [];
@@ -289,6 +304,14 @@ export class Runner {
     }));
 
     let failureScreen: string | undefined;
+    let errorLog: string[] | undefined;
+    if (status !== "passed" && this.driver.readLogs) {
+      const lines = (await this.driver.readLogs({ app: flow.app, level: "E" }).catch(() => ""))
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l && !LOG_NOISE.test(l));
+      if (lines.length) errorLog = lines.slice(-12);
+    }
     if (status !== "passed") {
       const snap = this.last ?? (await this.snapshot(true).catch(() => undefined));
       failureScreen = snap ? describeSnapshot(snap, 80) : undefined;
@@ -305,6 +328,7 @@ export class Runner {
       crashes,
       totalMs: Math.round(performance.now() - this.t0),
       ...(notes.length ? { notes } : {}),
+      ...(errorLog ? { errorLog } : {}),
     };
   }
 
@@ -334,7 +358,7 @@ export class Runner {
       ...(optional && out.status !== "passed" ? { optional: true } : {}),
       ms: Math.round(performance.now() - s0),
     };
-    if (this.config.trace || (result.status !== "passed" && !optional)) {
+    if (this.config.trace || (result.status !== "passed" && !optional && result.review !== "manual")) {
       result.shot = await this.driver.screenshot().catch(() => undefined);
     }
     return result;
@@ -387,6 +411,39 @@ export class Runner {
     if ("wait_for" in step) return this.see(step.wait_for, true, step.timeout ?? this.config.waitForTimeoutMs);
     if ("not_see" in step) return this.see(step.not_see, false, step.timeout ?? this.config.assertTimeoutMs);
     if ("expect" in step) return this.expect(step.expect, step.timeout ?? this.config.assertTimeoutMs);
+    if ("visual" in step) return new Outcome("review", "none", `for Claude: ${interpolate(step.visual, this.env)}`, { review: "visual" });
+    if ("manual" in step) return new Outcome("review", "none", `for you: ${interpolate(step.manual, this.env)}`, { review: "manual" });
+    if ("set" in step) {
+      if (!this.driver.setDeviceState) return new Outcome("failed", "none", `changing settings isn't supported on ${this.driver.platform}`);
+      const [kind, value] = Object.entries(step.set)[0] as [keyof typeof step.set, string];
+      await this.driver.setDeviceState(kind, value);
+      this.invalidate();
+      await sleep(kind === "airplane" || kind === "wifi" || kind === "data" ? 1_500 : 300);
+      return this.afterAction();
+    }
+    if ("share" in step) {
+      if (!this.driver.shareText) return new Outcome("failed", "none", `sharing isn't supported on ${this.driver.platform}`);
+      await this.driver.shareText(interpolate(step.share, this.env), flow.app);
+      this.invalidate();
+      return this.afterAction(false, LAUNCH_HOLD_MS);
+    }
+    if ("notify" in step) {
+      if (!this.driver.postNotification) return new Outcome("failed", "none", `notifications aren't supported on ${this.driver.platform}`);
+      await this.driver.postNotification(interpolate(step.notify.title, this.env), interpolate(step.notify.text, this.env));
+      return new Outcome("passed", "deterministic", "posted (dismiss it on the phone when done)");
+    }
+    if ("log" in step)
+      return this.checkLog(interpolate(step.log, this.env), step.tag, step.absent === true, step.timeout ?? this.config.assertTimeoutMs);
+    if ("response_within" in step) {
+      if (this.lastResponseMs === undefined)
+        return new Outcome("failed", "none", "no reply time measured: put this check right after a `Komut:` / command");
+      const s = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+      return this.lastResponseMs <= step.response_within
+        ? new Outcome("passed", "deterministic", `reply in ${s(this.lastResponseMs)}`)
+        : new Outcome("failed", "deterministic", `reply took ${s(this.lastResponseMs)} (limit ${s(step.response_within)})`);
+    }
+    if ("goal" in step) return this.goal(interpolate(step.goal, this.env), step.max_steps ?? 15);
+    if ("command" in step) return this.command(interpolate(step.command, this.env), step.into, step.timeout, step.verify !== false);
     if ("device" in step) {
       const window = "call" in step.device && step.device.call ? this.config.callTimeoutMs : this.config.deviceTimeoutMs;
       return this.checkDevice(step.device, step.timeout ?? window);
@@ -396,7 +453,7 @@ export class Runner {
       const visible = screenContains(snap, interpolate(step.if_visible, this.env));
       return new Outcome("passed", "deterministic", visible ? "visible" : "not visible");
     }
-    if ("tap" in step) return this.act("tap", step.tap, undefined, step.scroll);
+    if ("tap" in step) return this.act("tap", step.tap, undefined, step.scroll, step.long);
     if ("type" in step) return this.act("type", step.type.into, step.type, step.scroll);
     if ("run" in step) return new Outcome("failed", "none", "run: steps must be inlined when the flow is loaded");
     return new Outcome("failed", "none", "unknown step");
@@ -416,6 +473,16 @@ export class Runner {
       }
     }
     return false;
+  }
+
+  /**
+   * Facts about the device a plan can compare the app's answers with: `${PIL}` / `${BATTERY}` (battery %),
+   * `${SARJ}` / `${CHARGING}` ("Evet"/"Hayır" and "yes"/"no"). Read once per test; unknown ones are left out.
+   */
+  private async deviceVariables(): Promise<Record<string, string>> {
+    const r = await this.driver.readDeviceState?.("charging", "").catch(() => undefined);
+    if (!r || r.percent === undefined) return {};
+    return { PIL: String(r.percent), BATTERY: String(r.percent), SARJ: r.value === "yes" ? "Evet" : "Hayır", CHARGING: r.value };
   }
 
   private async callState(): Promise<string | undefined> {
@@ -440,6 +507,203 @@ export class Runner {
       "deterministic",
       "a phone call started and was ended at once: calls aren't allowed in this test (plan: `izin: arama` / flow: `calls: allow`)",
     );
+  }
+
+  /**
+   * Experimental goal mode: Jev drives. Each round is one Jev call (is it done? which action next?),
+   * then the action, then the usual settle. Actions that changed nothing on a screen aren't offered
+   * again on that screen; the risk guard still applies to taps and typing.
+   */
+  private async goal(goal: string, maxSteps: number): Promise<Outcome> {
+    const jev = this.requireJev();
+    const history: string[] = [];
+    const tried = new Map<string, Set<string>>(); // screen fingerprint → action labels without effect
+    for (let i = 0; i <= maxSteps; i++) {
+      const snap = await this.snapshot(true);
+      const triedHere = tried.get(snap.fingerprint) ?? new Set<string>();
+      const options = goalOptions(snap, goal, triedHere, this.keyboardMaybeUp);
+      const res = await jev.ask(goalRequest(snap, goal, history, options));
+      const pDone = noul(res.answers.done);
+      if (pDone >= this.config.pass) {
+        return new Outcome("passed", "jev", `goal reached after ${history.length} action(s): ${history.join(" → ") || "none"}`, {
+          probability: pDone,
+        });
+      }
+      if (i === maxSteps) break;
+      const next = res.answers.next;
+      if (next?.type !== "choice") throw new Error("Jev returned no action choice");
+      const option = options.find((o) => o.key === next.choice);
+      if (!option || next.confidence < 0.3) {
+        return new Outcome("uncertain", "jev", `stuck: no action looks right (after ${history.join(" → ") || "no actions"})`, {
+          confidence: next.confidence,
+        });
+      }
+      if ((option.kind === "tap" || option.kind === "type") && this.config.riskGuard) {
+        const risk = await jev.ask({ state: screenState(snap), questions: { risk: actionRiskQuestion(option.label) } });
+        const p = noul(risk.answers.risk);
+        if (p >= this.config.riskBlock && !this.allowRiskyNext) {
+          return new Outcome("blocked", "jev", `next action "${option.label}" looks risky (p=${p.toFixed(2)}); ask the user`, {
+            probability: p,
+          });
+        }
+      }
+      const before = snap.hash;
+      if (option.kind === "tap" || option.kind === "type") {
+        const { x, y } = tapPoint(snap, option.element!);
+        await this.driver.tap(x, y);
+        if (option.element!.editable) this.keyboardMaybeUp = true;
+        if (option.kind === "type") {
+          await sleep(250);
+          await this.driver.typeText(option.text!, option.element);
+        }
+      } else if (option.kind === "scroll_down") await this.swipe("up");
+      else if (option.kind === "scroll_up") await this.swipe("down");
+      else if (option.kind === "back") {
+        await this.driver.back();
+        this.keyboardMaybeUp = false;
+      } else if (option.kind === "hide_keyboard") {
+        await this.driver.hideKeyboard();
+        this.keyboardMaybeUp = false;
+      } else await this.driver.pressKey("enter");
+      this.invalidate();
+      history.push(option.label.replace(/\s*\{[^}]*\}$/, "").slice(0, 80));
+      const after = await this.afterAction();
+      if (after.status !== "passed") return after;
+      if (this.last?.hash === before) {
+        triedHere.add(option.label);
+        tried.set(snap.fingerprint, triedHere);
+      }
+    }
+    return new Outcome("failed", "jev", `goal not reached in ${maxSteps} actions: ${history.join(" → ")}`);
+  }
+
+  /**
+   * Send a command to an assistant app and check what it should have changed. Levels (brightness,
+   * volume) are compared with the value read just before the command.
+   */
+  private async command(text: string, into: Target, timeoutMs = 15_000, verify = true): Promise<Outcome> {
+    // `verify: false`: the plan checks the result itself in the next lines; only send and time the reply.
+    const check = verify ? commandCheck(text) : ({ kind: "none" } as const);
+    const read = this.driver.readDeviceState?.bind(this.driver);
+    let before: number | undefined;
+    if (check.kind === "level" && read) before = Number((await read(check.level, "").catch(() => undefined))?.value);
+    // A state that already holds proves nothing about the command: say so in the result.
+    let already = false;
+    if (check.kind === "state" && read) {
+      const { kind, want } = checkKind(check.check);
+      const r = await read(kind, want).catch(() => undefined);
+      already = Boolean(r && matches(check.check, r));
+    }
+
+    const beforeTexts = screenTexts(await this.snapshot());
+    this.lastResponseMs = undefined;
+    const sent = await this.act("type", into, { text, submit: true });
+    if (sent.status !== "passed") return sent;
+    this.lastResponseMs = await this.waitForReply(beforeTexts, text, Math.min(timeoutMs, 15_000));
+    const reply = this.lastResponseMs === undefined ? "" : ` · reply in ${(this.lastResponseMs / 1000).toFixed(1)} s`;
+    if (check.kind === "none") {
+      return new Outcome(
+        "passed",
+        "deterministic",
+        this.lastResponseMs === undefined ? "sent (no reply seen)" : `sent · reply in ${(this.lastResponseMs / 1000).toFixed(1)} s`,
+      );
+    }
+    const out = await this.commandResult(text, check, before, already, read, timeoutMs);
+    return reply ? new Outcome(out.status, out.decidedBy, `${out.detail ?? ""}${reply}`.replace(/^ · /, ""), out.extra) : out;
+  }
+
+  /**
+   * Time from submitting a command until new text (not the command itself) shows up and holds for
+   * one more read. Undefined if nothing new appears in the window.
+   */
+  private async waitForReply(before: Set<string>, command: string, windowMs: number): Promise<number | undefined> {
+    if (this.lastSubmitAt === undefined) return undefined;
+    const deadline = this.lastSubmitAt + windowMs;
+    const cmd = command.toLocaleLowerCase();
+    let firstSeen: number | undefined;
+    let lastNew = "";
+    while (performance.now() < deadline) {
+      // The reply was on screen by the time this read started; stamping the read's start keeps the
+      // read's own duration (~0.2–0.4 s) out of the measured reply time.
+      const readStart = performance.now();
+      const snap = await this.snapshot(true);
+      const fresh = [...screenTexts(snap)].filter(
+        (t) => !before.has(t) && !t.toLocaleLowerCase().includes(cmd) && !/dinliyorum|listening/i.test(t),
+      );
+      const key = fresh.sort().join("|");
+      if (fresh.length) {
+        if (key === lastNew && firstSeen !== undefined) return Math.round(firstSeen - this.lastSubmitAt);
+        if (firstSeen === undefined) firstSeen = readStart;
+        lastNew = key;
+      }
+      await sleep(120);
+    }
+    return firstSeen === undefined ? undefined : Math.round(firstSeen - this.lastSubmitAt);
+  }
+
+  private async commandResult(
+    text: string,
+    check: Exclude<ReturnType<typeof commandCheck>, { kind: "none" }>,
+    before: number | undefined,
+    already: boolean,
+    read: Driver["readDeviceState"],
+    timeoutMs: number,
+  ): Promise<Outcome> {
+    if (check.kind === "state") {
+      const out = await this.checkDevice(check.check, timeoutMs);
+      if (out.status === "passed" && already) {
+        return new Outcome(
+          "passed",
+          "deterministic",
+          `${out.detail ?? ""} (it was already like this before the command, so this proves little)`.trim(),
+        );
+      }
+      return out;
+    }
+    if (check.kind === "level") {
+      if (!read || before === undefined || Number.isNaN(before))
+        return new Outcome("failed", "none", `couldn't read ${check.level} on this device`);
+      const deadline = performance.now() + timeoutMs;
+      let now = before;
+      for (;;) {
+        await sleep(500);
+        const r = await read(check.level, "").catch(() => undefined);
+        if (r) now = Number(r.value);
+        if (check.direction === "up" ? now > before : now < before) {
+          return new Outcome("passed", "deterministic", `${check.level} ${before} → ${now}`);
+        }
+        if (performance.now() > deadline) break;
+      }
+      const moved = now === before ? `it stayed at ${now}` : `it went the other way: ${before} → ${now}`;
+      return new Outcome("failed", "deterministic", `expected ${describeCommandCheck(check)}, ${moved}`);
+    }
+    return this.expect(
+      `The app's latest reply properly handles the user's message "${text}": it answers the question or confirms the request was done (not an error, a refusal, a question back or an unrelated reply)`,
+      timeoutMs,
+    );
+  }
+
+  /** A log line since the test started: present (re-read until it shows up) or absent. */
+  private async checkLog(needle: string, tag: string | undefined, absent: boolean, timeoutMs: number): Promise<Outcome> {
+    const read = this.driver.readLogs?.bind(this.driver);
+    if (!read) return new Outcome("failed", "none", `log checks aren't supported on ${this.driver.platform}`);
+    const n = needle.toLocaleLowerCase();
+    const find = async () => (await read(tag ? { tag } : {}).catch(() => "")).split("\n").find((l) => l.toLocaleLowerCase().includes(n));
+    if (absent) {
+      await sleep(500); // let lines from the last action reach the log
+      const hit = await find();
+      return hit
+        ? new Outcome("failed", "deterministic", `log has it: ${hit.trim().slice(0, 200)}`)
+        : new Outcome("passed", "deterministic", `no "${needle}" in the log`);
+    }
+    const deadline = performance.now() + timeoutMs;
+    for (;;) {
+      const hit = await find();
+      if (hit) return new Outcome("passed", "deterministic", hit.trim().slice(0, 200));
+      if (performance.now() > deadline) break;
+      await sleep(500);
+    }
+    return new Outcome("failed", "deterministic", `no log line with "${needle}"${tag ? ` (tag ${tag})` : ""}`);
   }
 
   /** A device state (flashlight, call, alarm, …), re-read until it matches or the window ends. */
@@ -519,7 +783,13 @@ export class Runner {
    * Resolve a target: exact selector/label → replay cache → Jev choice, scrolling to find it
    * if needed. Risk is checked in the same Jev call when possible.
    */
-  private async act(kind: "tap" | "type", target: Target, typing?: { text: string; submit?: boolean }, scroll = true): Promise<Outcome> {
+  private async act(
+    kind: "tap" | "type",
+    target: Target,
+    typing?: { text: string; submit?: boolean },
+    scroll = true,
+    long = false,
+  ): Promise<Outcome> {
     const targetText = describeTarget(target);
     const key = SelectorCache.key(kind, targetText);
     const cached = this.cache?.get(key);
@@ -662,12 +932,17 @@ export class Runner {
           );
         }
       }
-      await this.driver.tap(x, y);
+      if (long) await this.driver.swipe(x, y, x, y, 900);
+      else await this.driver.tap(x, y);
       this.invalidate();
       if (element.editable) this.keyboardMaybeUp = true;
       if (kind === "type" && typing) {
         const text = interpolate(typing.text, this.env);
         // Web inputs are typed through Chrome DevTools, which handles Unicode on any backend.
+        // On the slow path after a USB drop, try to get the Unicode-capable server back first.
+        if (!this.driver.unicodeInput && !element.cls.startsWith("Web.") && /[^\x20-\x7e]/.test(text)) {
+          await this.driver.recover?.().catch(() => false);
+        }
         if (!this.driver.unicodeInput && !element.cls.startsWith("Web.") && /[^\x20-\x7e]/.test(text)) {
           return new Outcome(
             "failed",
@@ -677,7 +952,10 @@ export class Runner {
         }
         await sleep(200);
         await this.driver.typeText(text, element);
-        if (typing.submit) await this.driver.pressKey("enter");
+        if (typing.submit) {
+          await this.driver.pressKey("enter");
+          this.lastSubmitAt = performance.now();
+        }
       }
       const after = await this.afterAction();
       return new Outcome(after.status, after.status === "passed" ? decidedBy : after.decidedBy, after.detail, {
@@ -869,6 +1147,20 @@ export class Runner {
 const PERMISSION_ALLOW =
   /^(allow|while using|only this time|allow (once|while using)|ok|izin ver|uygulamayı kullanırken|yalnızca bu sefer|sadece bu kez|tamam)/i;
 const PERMISSION_DENY = /^(deny|don.?t allow|do not allow|reddet|izin verme|izin vermeyin)/i;
+
+/**
+ * Error lines every app process prints that say nothing about the app under test (graphics, memory,
+ * binder housekeeping, missing-resource warnings from overlays). Left out of a test's error summary.
+ */
+const LOG_NOISE =
+  /\sE\s+(ashmem|libEGL|OpenGLRenderer|Adreno[\w-]*|[Gg]ralloc\w*|qdgralloc|chatty|BLASTBufferQueue|SurfaceComposerClient|HWUI|IPCThreadState|ServiceManager|vndksupport|FrameEvents|GoogleApiManager|DynamiteModule|Choreographer)\s*:|No package ID [0-9a-f]+ found for resource ID/;
+
+/** Every text, description and lifted child text on screen, for "what's new" comparisons. */
+function screenTexts(snap: UiSnapshot): Set<string> {
+  const out = new Set<string>();
+  for (const el of snap.elements) for (const t of [el.text, el.desc, el.childText]) if (t) out.add(t);
+  return out;
+}
 
 function noul(a: JevAnswer | undefined): number {
   if (a?.type !== "noul") throw new Error("Jev returned no yes/no answer");

@@ -2,6 +2,79 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Log checks:**
+  - `Kontrol: log "TurnTiming" "yol=LOCAL"` (tag + text), `Kontrol: log yok "Bulut kullan"`.
+  - Logs are read from the start of each test with `logcat -T`.
+  - A test that doesn't pass now carries the app's error-level log lines in its report.
+- **Reply time:**
+  - Every `Komut:` reports how long the reply took (from sending to new text on screen).
+  - `Kontrol: yanıt 1 sn içinde` checks it against a limit.
+- **Device settings a test may change:**
+  - airplane mode, Wi-Fi, Bluetooth, mobile data, do-not-disturb,
+  - brightness %, volume %,
+  - screen lock and unlock,
+  - sharing text to the app, posting a test notification.
+  - **A plan saves these settings first and puts back whatever changed when it ends** (also after failures). The report lists what was restored.
+- **More device checks:** ringer mode (silent / vibrate), do-not-disturb, mobile data, location, NFC, and absolute brightness / volume levels ("parlaklık %40", ±5 points).
+- **`Görsel:` and `Elle:` steps.** What only a screenshot or a person can judge is never passed silently:
+  - `Görsel:` queues a screenshot for Claude to judge from the report,
+  - `Elle:` lists a manual check (voice, headphones, real calls) for the user,
+  - a test with such steps ends as "review" (◐), not "passed".
+- **Live progress:** `reports/<plan>/live.md` gets a line as each test finishes.
+- **Experimental `Hedef:` (goal) steps:** Jev picks each next action from the screen until the goal is reached, with a step limit and the risk guard. Not measured on a real app yet.
+- **The skill explains how to turn a human QA checklist into plans,** section by section, item codes in titles, nothing dropped or guessed.
+
+### Measured
+- A real 401-item QA checklist on a Galaxy S22: 20 items converted to plans for $0.61, once; 9 items run against Claude Code driving adb. Details are in the README benchmark. Results:
+  - per run, ≈ $0.004 against $1.17,
+  - about the same time,
+  - no false passes either way,
+  - Claude Code's adb run reported 2 bugs that weren't there, because it couldn't type Turkish letters.
+
+### Fixed
+- **A command followed by the plan's own checks no longer judges the reply itself.** "Bu yaz tatilini hatırlat" → "Ne zaman hatırlatayım?" is the expected answer, but the generic "did it handle it?" rule failed it.
+- **Commands that change the ringer, do-not-disturb, mobile data, location or NFC are checked on the phone,** not from the reply.
+- **Ringer mode is restored after a plan** (`cmd audio set-ringer-mode`, retried once because Samsung applies it late).
+- **The fast UiAutomator2 connection is tried again** between tests and before typing non-ASCII text, also when it was already down at start-up. A USB blip at start-up had left a whole plan unable to type Turkish.
+- **Reply time leaves out the screen-read time,** which made replies look ~0.3 s slower.
+- **The error-log summary leaves out graphics and memory noise** that every app process prints.
+- **Tests no longer wipe the phone's log buffer.** Every run used to start with `adb logcat -c`, which also deleted logs the developer was collecting. Logs are now read "since the test started" by timestamp.
+- **Commands for assistant apps.** `komut alanı: "<input field>"` at the top, then `Komut: Feneri aç` lines.
+  - Each command is typed into that field and sent, then its result is checked:
+    - device states (flashlight, music, Wi-Fi, Bluetooth, airplane mode, alarm) are read from the phone,
+    - brightness and volume must move up or down compared with the value before the command,
+    - anything else is checked by Jev reading the reply.
+  - A plain list of `Komut:` lines runs each command as its own test.
+  - On a Galaxy S22 with a real assistant app, this caught a bug: "parlaklığı %10 artır" and "%10 azalt" both set brightness *to* 10%.
+- **More plan wording:**
+  - long press ("uzun bas", "Long press"),
+  - repetition ("2 kez", "2 times"),
+  - opening tabs and menus ("sekmesine git", "menüsünü aç", "Open the … tab", "Go to"),
+  - toggles and checkboxes ("anahtarını kapat", "işaretle"),
+  - plural forms ("yazın", "girin"),
+  - waiting for a quoted message ("\"Kaydedildi\" mesajını bekle"),
+  - per-step time limits ("(20 sn içinde)", "(within 20 s)"),
+  - "Wi-Fi bağlı" read as Wi-Fi on.
+- **`## Temizlik` / `## Cleanup` sections run last,** to delete or revert what the tests created.
+- **Brightness and volume readings** (Android `settings` / `cmd media_session`).
+
+### Changed
+- **Unmarked goals are errors, not guesses.** An earlier build sent every unreadable line to the assistant's chat, so "3 farklı rutin oluştur" (meant for the Routines screen) became a chat message. Now a line must be steps or marked `Komut:`. The skill tells Claude to turn goals into steps and to ask the user when a goal could mean either.
+- **Checks that can't be read from the screen are rejected with a hint.** For example, `Kontrol: ses %50` or `Kontrol: parlaklık arttı` would have gone to Jev, which can't know them.
+- **A state that was already true before a command is reported as such** ("proves little"), instead of a plain pass.
+- **`snapshot` can open the app first** (`app` on the MCP tool, `--app` on the CLI). Without it, Claude Code opened the app with a throwaway one-step plan before reading the screen.
+- **The skill says checks already wait** (device states 8 s, calls 20 s, screen text 6 s), so Claude doesn't add `bekle` lines before them.
+- **The PDF reader is `unpdf` 1.9.1 (Node ≥ 22) instead of 2.1.0 (Node ≥ 24).** Installing on Node 22 no longer prints an `EBADENGINE` warning.
+
+### Fixed
+- **USB drops no longer downgrade a whole run.**
+  - Before: when the phone disconnected for a moment, JevClaude restarted UiAutomator2 at once, failed, and fell back for good to the slow mode that can't type Turkish letters.
+  - Now: an adb command that fails because the device is gone waits up to 20 s for it and retries, and the UiAutomator2 restart waits for the device first.
+- **Media state on Android 16:** `PlaybackState {state=PLAYING(3)}` is now read as playing. Only `state=3` was recognised, so a playing song read as stopped.
+
 ## [0.5.1] — 2026-11-25
 
 ### Fixed

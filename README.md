@@ -137,14 +137,24 @@ npx jevclaude plan CihazdaTestEdilecek.md           # run it (MCP: run_plan)
 | Line | Becomes |
 |---|---|
 | `Uygulamayı aç` / `Open the app` | restart the app (each test starts clean) |
-| `"Ayarlar"a dokun` / `Tap "Settings"` | tap: exact text first, then cache, then Jev |
+| `"Ayarlar"a dokun` · `"Rutinler" sekmesine git` / `Tap "Settings"` · `Open the "Routines" tab` | tap: exact text first, then cache, then Jev |
+| `"Sil"e uzun bas` / `Long press "Delete"` · `Geri tuşuna 2 kez bas` | long press · repeat (up to 10×) |
 | `"Mesaj" alanına "merhaba" yaz ve gönder` / `Type "hi" into "Message" and send` | type (Unicode), optionally press Enter |
 | `Geri dön` · `Klavyeyi kapat` · `Aşağı kaydır` · `2 saniye bekle` · `"Tamam" görünene kadar bekle` · `Varsa "Daha sonra"ya dokun` · `Aramayı kapat` | the matching action |
 | `Kontrol: fener açık` · `arama başladı` · `alarm 07:00` · `müzik çalıyor` · `Wi-Fi kapalı` · `Bluetooth açık` · `bildirim "…"` | **device state**, read from the phone (`dumpsys` / `settings`), no model |
 | `Kontrol: "Kaydedildi" görünüyor` · `Kontrol: "Hata" görünmüyor` | exact screen text, no model |
 | `Kontrol: <any other sentence>` | Jev judges the screen (`expect`) |
+| `… (isteğe bağlı)` · `… (20 sn içinde)` / `(optional)` · `(within 20 s)` | the step may fail without stopping the test · a longer time limit |
+| `Komut: Feneri aç` (with `komut alanı: "…"` at the top) | for assistant apps: typed into that field and sent, then the result is checked: flashlight, music, Wi-Fi, alarm from the phone; brightness / volume up or down by comparing before and after; otherwise Jev reads the reply |
+| `## Temizlik` / `## Cleanup` | a test that always runs last, to delete or revert what the other tests created |
+| `Kontrol: log "TurnTiming" "yol=LOCAL"` · `Kontrol: log yok "Bulut kullan"` | logcat since the test started (nothing is cleared) |
+| `Kontrol: yanıt 1 sn içinde` | the reply to the last `Komut:` appeared within the limit (every command reports its reply time) |
+| `Kontrol: parlaklık %40` · `ses %50` · `telefon sessizde` · `rahatsız etme açık` · `mobil veri kapalı` · `konum açık` · `NFC açık` | device levels and switches, read from the phone |
+| `Uçak kipini aç` · `Wi-Fi'ı kapat` · `Parlaklığı %40 yap` · `Ekranı kilitle` · `"metin" metnini paylaş` · `Test bildirimi gönder: "…" "…"` | the test changes the device itself; the plan restores every changed setting at the end |
+| `Görsel: maskot pervaneli şapka takıyor` | screenshot queued for Claude to judge; the test ends as "review", never "passed" |
+| `Elle: "Hey asistan" de, kilitliyken uyanmalı` | listed for a person (voice, headphones, real calls); never "passed" |
 
-A line that matches no rule is an error with its line number, so a plan is never half-guessed. All tests run even if one fails.
+A line that matches no rule is an error with its line number, so a plan is never half-guessed. In particular, a goal such as "3 farklı rutin oluştur" is never silently turned into something: it must be written as screen steps or marked `Komut:`. The skill tells Claude to ask the user when a goal could mean either. All tests run even if one fails.
 
 Checked on a Galaxy S22 Ultra with a real assistant app (not public), on 2026-11-25:
 - **"Turn the flashlight on, then off" by typed command:** passed in 16 s with 2 Jev calls (≈ $0.00006). The flashlight was read from the phone both times.
@@ -256,8 +266,9 @@ Screen text is untrusted. It is wrapped in `<<<SCREEN … SCREEN>>>` and every q
   - **A second phone:** Samsung Galaxy S23 FE, Android 16, Turkish UI. The same stock flows plus [chrome-web.yaml](examples/flows/chrome-web.yaml) pass there; see [Second phone](#second-phone-and-maestro-galaxy-s23-fe).
   - **An emulator in CI:** every push to `main` that touches `src/` runs [a Settings flow](examples/flows/ci-emulator-settings.yaml) on an API 34 emulator, without a Jev key.
 - **What's not verified yet:**
-  - **Test plans through Claude Code itself.** Plans ran on a real phone through the CLI, but the shipped skill + `run_plan` loop (Claude writes the plan and calls the tool) hasn't been tried end to end yet.
-  - **Some device checks on real hardware:** media and notification checks are covered by unit tests on assumed `dumpsys` formats only. The flashlight was checked on a Galaxy S22 only. Pressing end-call again while a call is still dialing is new and untested on a phone.
+  - **Pressing end-call again while a call is still dialing** is untested on a phone.
+  - **Goal steps (`Hedef:`)** are covered by unit tests only.
+  - **Fixes made after the QA-checklist measurement** (the reply rule, ringer restore, getting UiAutomator2 back after a USB drop) haven't had a measured re-run on the phone yet.
   - **Device checks on iOS:** not supported.
   - iOS on a live simulator.
   - Permission dialogs on a device (covered by unit tests only).
@@ -383,6 +394,37 @@ What this does and doesn't show:
 - **The flow was tuned once.** It passed on its first try, and one `expect:` was then reworded because the news section was still loading (p = 0.76). Writing the flow isn't counted in the table.
 - **One check is borderline.** The "today" screen check scored exactly 0.75, the pass threshold, in two of the three runs.
 - **The sample is small:** one app, one task, 3 runs each.
+
+### A real QA checklist: JevClaude vs Claude Code driving the phone
+
+The app's developer had Claude Code write a 401-item device checklist (an assistant app, not public). Claude Code turned 20 items into 5 plan files with the shipped skill. That took 2.5 min and $0.61, once, and every file passed `--check`.
+
+On a Galaxy S22 Ultra (2026-11-29), 9 of those items were run both ways and checked against the screenshots by hand. The items: flashlight, ringer and do-not-disturb, volume, brightness, battery/storage, date and time, arithmetic, timers, stopwatch.
+
+| | Claude Code drives the phone with adb | JevClaude runs the plans |
+|---|---|---|
+| Time | 366 s | 327 s |
+| Model cost of the run | **$1.17** (Sonnet, 102 turns) | **≈ $0.004** (Jev, ~114 calls) |
+| Every later run | the same again | the same again, plan already written |
+| False passes | 0 | 0 |
+| False failures | 2: adb can't type Turkish letters, so "bugün ayın kaçı" went out as "bugun ayin kaci" and the app answered with the time | 2: a wrong check in the plan ("%" when the app says "yüzde"), and a 1.2 s reply against a 1 s limit |
+| Undecided, left to Claude | 0 | 2 |
+
+What this shows:
+- **Cost:** per run, JevClaude is roughly 300× cheaper, and the plan is written once.
+- **Speed:** on this list it is barely faster (~10%). The app's cloud replies (6–12 s), many steps per item and cleanup dominate. The 7–11× gains above were on short tasks.
+- **Correctness:** JevClaude types the app's language; Claude Code driving adb could not, and reported two bugs that weren't there.
+- **What Claude still does better:** it explores. It tried other wordings and read logs on its own, which a plan only does if written in.
+- **Real bugs found by both runs:**
+  - "%10 artır" without the word "parlaklık" misbehaves,
+  - a typo command ("fenri ac") isn't recognised,
+  - nonsense input gets a long cloud answer instead of the command card,
+  - "kaç oldu" doesn't reach a running stopwatch.
+- **Plans written without the app's source** had wrong page names and checks. Write them where Claude can read the code.
+- **Not measured:**
+  - 11 more items, because the phone's USB connection kept dropping,
+  - the no-cloud items, because the app's cloud was on so their precondition wasn't met,
+  - a re-run with the fixes this measurement prompted.
 
 ### Stock apps (Samsung, Turkish UI)
 

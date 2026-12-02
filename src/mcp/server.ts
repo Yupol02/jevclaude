@@ -77,11 +77,12 @@ export async function startMcpServer(): Promise<void> {
       inputSchema: {
         platform: z.enum(["android", "ios"]).optional(),
         device: z.string().optional().describe("adb serial or simulator UDID; omit when one device is available"),
+        app: z.string().optional().describe("open this app (package / bundle id) first, then read its screen"),
       },
     },
-    async ({ platform, device }) => {
+    async ({ platform, device, app }) => {
       try {
-        return text(await snapshotText({ platform, device }));
+        return text(await snapshotText({ platform, device, ...(app ? { app } : {}) }));
       } catch (e) {
         return fail(e);
       }

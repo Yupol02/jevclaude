@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import YAML from "yaml";
 import { listDevices } from "./driver/select.js";
 import type { Platform } from "./driver/types.js";
+import { commandCheck, describeCommandCheck } from "./engine/command.js";
 import { describeStep, type Flow, loadFlowFile, parseFlow } from "./engine/flow.js";
 import type { RunResult } from "./engine/runner.js";
 import { exportMaestro, importMaestro } from "./maestro/convert.js";
@@ -22,7 +23,7 @@ Usage:
   jevclaude plan <plan.md|.txt|.pdf> [--only "Title"] [--device ID]
                                                Run a test plan (e.g. CihazdaTestEdilecek.md)
   jevclaude run <flow.yaml|dir>... [options]   Run flows (directories: every *.yaml inside)
-  jevclaude snapshot [--platform P] [--device ID]   Print the current screen as compact text
+  jevclaude snapshot [--app PKG] [--platform P] [--device ID]   Print the screen as compact text (--app opens it first)
   jevclaude devices                            List Android devices and booted iOS simulators
   jevclaude doctor                             Check tools, devices, device servers and the Jev key
   jevclaude init                               Install the Claude Code skill, create jevclaude.config.yaml and .env
@@ -154,7 +155,13 @@ async function cmdPlan(argv: string[]): Promise<number> {
     const plan = parsePlan(await readPlanText(file));
     for (const t of plan.tests) {
       console.log(`## ${t.title}  (calls: ${t.flow.calls}, permission dialogs: ${t.flow.permissions})`);
-      for (const step of t.flow.steps) console.log(`  - ${describeStep(step)}`);
+      for (const step of t.flow.steps) {
+        const check =
+          typeof step === "object" && "command" in step
+            ? ` → checks: ${step.verify === false ? "the plan's next lines" : describeCommandCheck(commandCheck(step.command))}`
+            : "";
+        console.log(`  - ${describeStep(step)}${check}`);
+      }
     }
     return 0;
   }
@@ -210,8 +217,17 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "snapshot": {
-      const { values } = parseArgs({ args, options: { platform: { type: "string" }, device: { type: "string" } } });
-      console.log(await snapshotText({ platform: values.platform as Platform | undefined, device: values.device }));
+      const { values } = parseArgs({
+        args,
+        options: { platform: { type: "string" }, device: { type: "string" }, app: { type: "string" } },
+      });
+      console.log(
+        await snapshotText({
+          platform: values.platform as Platform | undefined,
+          device: values.device,
+          ...(values.app ? { app: values.app } : {}),
+        }),
+      );
       return 0;
     }
     case "doctor": {

@@ -11,7 +11,7 @@ export interface Usage {
 /** USD per 1M Jev input tokens (output is free). Used only for the cost estimate in reports. */
 export const JEV_INPUT_USD_PER_MTOK = 0.042;
 
-const ICON: Record<string, string> = { passed: "✓", failed: "✗", uncertain: "?", blocked: "⛔", skipped: "·" };
+const ICON: Record<string, string> = { passed: "✓", failed: "✗", uncertain: "?", blocked: "⛔", skipped: "·", review: "◐" };
 
 export interface ReportExtras {
   runId?: string;
@@ -40,6 +40,7 @@ export function formatReport(r: RunResult, usage?: Usage, extras: ReportExtras =
     );
   }
   for (const n of r.notes ?? []) lines.push(`Note: ${n}`);
+  if (r.errorLog?.length) lines.push("", "App errors in the log:", ...r.errorLog.map((l) => l.slice(0, 200)));
   if (r.crashes.length) lines.push("", "Crashes:", ...r.crashes.slice(0, 3).map((c) => c.slice(0, 600)));
   if (r.failureScreen) lines.push("", "Screen at stop:", r.failureScreen);
   if (usage) {

@@ -1,5 +1,5 @@
 import type { UiElement, UiSnapshot } from "../core/uitree.js";
-import type { DeviceCheckKind, DeviceReading } from "../device/state.js";
+import type { DeviceReading, DeviceSetKind, StateKind } from "../device/state.js";
 
 export type Platform = "android" | "ios";
 
@@ -51,7 +51,23 @@ export interface Driver {
    * Read a device state for a `device:` check (flashlight, call, alarm, …). Undefined when the
    * driver can't tell. `want` is passed for checks that search (notification text).
    */
-  readDeviceState?(kind: DeviceCheckKind, want: string): Promise<DeviceReading | undefined>;
+  readDeviceState?(kind: StateKind, want: string): Promise<DeviceReading | undefined>;
+  /**
+   * Log lines since the last markLogs(): one tag, one app's process, and/or a minimum level.
+   * (Android: logcat; nothing is cleared.)
+   */
+  readLogs?(opts?: { tag?: string; app?: string; level?: "E" | "W" | "I" | "D" | "V" }): Promise<string>;
+  /** Change a device setting (airplane, Wi-Fi, brightness %, …) for a `set:` step. */
+  setDeviceState?(kind: DeviceSetKind, value: string): Promise<void>;
+  /** Raw values of the settings `set:` can change, and putting them back (returns what was restored). */
+  saveSettings?(): Promise<Record<string, string>>;
+  restoreSettings?(saved: Record<string, string>): Promise<string[]>;
+  /** Share plain text to an app (Android share intent). */
+  shareText?(text: string, app?: string): Promise<void>;
+  /** Post a test notification. */
+  postNotification?(title: string, text: string): Promise<void>;
+  /** Between tests: restore a faster connection lost to a USB drop. Returns true if it came back. */
+  recover?(): Promise<boolean>;
   /** End an ongoing phone call. */
   endCall?(): Promise<void>;
 

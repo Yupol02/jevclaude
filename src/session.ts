@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { type Config, loadConfig, runnerConfigFrom } from "./config.js";
 import { describeSnapshot } from "./core/uitree.js";
 import { type ConnectOptions, connectDriver } from "./driver/select.js";
-import type { Driver } from "./driver/types.js";
+import { type Driver, sleep } from "./driver/types.js";
 import { SelectorCache } from "./engine/cache.js";
 import type { Flow } from "./engine/flow.js";
 import { Runner, type RunnerConfig, type RunResult } from "./engine/runner.js";
@@ -33,10 +33,17 @@ export function tryJev(cfg: Config, log: (m: string) => void): JevClient | undef
   }
 }
 
-export async function snapshotText(opts: ConnectOptions = {}): Promise<string> {
+export async function snapshotText(opts: ConnectOptions & { app?: string } = {}): Promise<string> {
   const cfg = loadConfig();
   const driver = await connectDriver({ androidBackend: cfg.android?.backend, wdaUrl: cfg.ios?.wda_url, ...opts });
   try {
+    if (opts.app) {
+      // Open the app first, so a snapshot of it doesn't need a throwaway flow.
+      await driver.launch(opts.app);
+      const deadline = performance.now() + 10_000;
+      while ((await driver.foregroundApp()) !== opts.app && performance.now() < deadline) await sleep(300);
+      await sleep(1_200);
+    }
     const t0 = performance.now();
     const snap = await driver.snapshot();
     const ms = Math.round(performance.now() - t0);

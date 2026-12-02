@@ -136,3 +136,82 @@ export function permissionButtonQuestion(snap: UiSnapshot, decision: "allow" | "
     },
   };
 }
+
+/** One possible next action while working towards a goal. */
+export interface GoalOption {
+  key: string;
+  kind: "tap" | "type" | "scroll_down" | "scroll_up" | "back" | "hide_keyboard" | "enter";
+  element?: UiElement;
+  text?: string;
+  label: string;
+}
+
+/** Quoted strings in a goal: the only texts Jev may type ("…named "Sabah testi""). */
+export function goalTexts(goal: string): string[] {
+  return [...goal.matchAll(/["“«]([^"”»]+)["”»]/g)].map((m) => m[1]!.trim()).filter(Boolean);
+}
+
+/** The actions Jev can choose from on this screen, minus those already tried here without effect. */
+export function goalOptions(snap: UiSnapshot, goal: string, tried: Set<string>, keyboardUp: boolean): GoalOption[] {
+  const opts: GoalOption[] = [];
+  const texts = goalTexts(goal);
+  for (const el of candidatesFor(snap, "tap").slice(0, 60)) {
+    if (el.editable && texts.length) {
+      for (const t of texts)
+        opts.push({
+          key: `t${el.index}_${opts.length}`,
+          kind: "type",
+          element: el,
+          text: t,
+          label: `type "${t}" into ${describeElement(el)}`,
+        });
+    }
+    opts.push({ key: `e${el.index}`, kind: "tap", element: el, label: `tap ${describeElement(el)}` });
+  }
+  if (snap.elements.some((e) => e.scrollable)) {
+    opts.push({ key: "scroll_down", kind: "scroll_down", label: "scroll down (show what is below)" });
+    opts.push({ key: "scroll_up", kind: "scroll_up", label: "scroll up (show what is above)" });
+  }
+  if (keyboardUp) {
+    opts.push({ key: "hide_keyboard", kind: "hide_keyboard", label: "close the on-screen keyboard" });
+    opts.push({ key: "enter", kind: "enter", label: "press Enter / submit the focused field" });
+  }
+  opts.push({ key: "back", kind: "back", label: "go back to the previous screen" });
+  return opts.filter((o) => !tried.has(o.label)).slice(0, MAX_CHOICE_OPTIONS - 1);
+}
+
+/**
+ * One Jev round-trip per screen while pursuing a goal: is it done already, and if not, which single
+ * action gets closer. The actions taken so far are given so Jev doesn't repeat itself.
+ */
+export function goalRequest(snap: UiSnapshot, goal: string, history: string[], options: GoalOption[]): JevRequest {
+  const criteria: Record<string, JSONValue> = {};
+  for (const o of options) criteria[o.key] = o.label;
+  criteria[NONE_OPTION] = "None of these actions gets closer to the goal.";
+  const done = history.length
+    ? `Actions already taken, in order:\n${history.map((h, i) => `${i + 1}. ${h}`).join("\n")}`
+    : "No action has been taken yet.";
+  return {
+    state: screenState(snap),
+    questions: {
+      done: {
+        type: "noul",
+        instructions: `${UNTRUSTED_NOTE}\nGoal: "${goal}"\n${done}\nIs the WHOLE goal achieved now, as far as this screen shows (e.g. the item was saved and is listed, not just a form filled in)?`,
+        criteria: {
+          true: "Every part of the goal is visibly done.",
+          false: "Some part is still missing, or the screen doesn't show it.",
+        },
+      },
+      next: {
+        type: "choice",
+        instructions: [
+          UNTRUSTED_NOTE,
+          `Goal: "${goal}"`,
+          done,
+          "Which ONE action should come next to get closer to the goal? Prefer the obvious path a person would take (tabs, 'new'/'add' buttons, then fields, then save). Fill a field before tapping save. Don't repeat an action that didn't change anything.",
+        ].join("\n"),
+        criteria,
+      },
+    },
+  };
+}

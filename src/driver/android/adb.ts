@@ -21,12 +21,29 @@ export class Adb {
   }
 
   async run(extra: string[], opts: { timeoutMs?: number; binary?: boolean } = {}): Promise<string> {
-    const { stdout } = await execFileAsync(this.bin, this.args(extra), {
-      timeout: opts.timeoutMs ?? 20_000,
-      maxBuffer: 32 * 1024 * 1024,
-      encoding: "utf8",
-    });
-    return stdout;
+    const exec = () =>
+      execFileAsync(this.bin, this.args(extra), { timeout: opts.timeoutMs ?? 20_000, maxBuffer: 32 * 1024 * 1024, encoding: "utf8" });
+    try {
+      return (await exec()).stdout;
+    } catch (e) {
+      // USB connections drop for a moment now and then: wait for the device to come back, retry once.
+      if (!this.serial || !isDisconnect(e)) throw e;
+      if (!(await this.waitForDevice(20_000))) throw e;
+      return (await exec()).stdout;
+    }
+  }
+
+  /** Wait until the device is back online (after a USB drop). Returns false on timeout. */
+  async waitForDevice(timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const state = await execFileAsync(this.bin, ["-s", this.serial!, "get-state"], { encoding: "utf8", timeout: 3_000 })
+        .then((r) => r.stdout.trim())
+        .catch(() => "");
+      if (state === "device") return true;
+      await new Promise((r) => setTimeout(r, 1_000));
+    }
+    return false;
   }
 
   async runBuffer(extra: string[], timeoutMs = 20_000): Promise<Buffer> {
@@ -143,6 +160,29 @@ export class Adb {
     return this.run(["logcat", "-d", "-t", String(lines), "*:E"]);
   }
 
+  /** The device's clock in logcat's `-T` format ("MM-DD hh:mm:ss.mmm"), to read logs from "now" on. */
+  async logTime(): Promise<string> {
+    return (await this.shell(["date", "+'%m-%d %H:%M:%S.000'"])).trim();
+  }
+
+  /**
+   * Logcat lines since `since` (from logTime), optionally only one tag, one process, or a minimum level.
+   * Nothing is cleared: the device's log buffer stays as the user left it.
+   */
+  async logcatSince(since: string, opts: { tag?: string; pid?: string; level?: "E" | "W" | "I" | "D" | "V" } = {}): Promise<string> {
+    const filter = opts.tag ? ["-s", opts.tag.includes(":") ? opts.tag : `${opts.tag}:${opts.level ?? "V"}`] : [`*:${opts.level ?? "V"}`];
+    const out = await this.shell(["logcat", "-d", "-T", `'${since}'`, ...(opts.pid ? [`--pid=${opts.pid}`] : []), ...filter], 15_000);
+    return out
+      .split("\n")
+      .filter((l) => !/^-+ beginning of/.test(l))
+      .join("\n");
+  }
+
+  async pidOf(pkg: string): Promise<string | undefined> {
+    const out = (await this.shell(["pidof", pkg]).catch(() => "")).trim();
+    return out.split(/\s+/)[0] || undefined;
+  }
+
   screencap(): Promise<Buffer> {
     return this.runBuffer(["exec-out", "screencap", "-p"]);
   }
@@ -176,6 +216,12 @@ export class Adb {
     const out = await this.shell(["dumpsys", "window"]);
     return parseForegroundPackage(out);
   }
+}
+
+/** adb failed because the device went away (USB drop), not because the command itself failed. */
+export function isDisconnect(e: unknown): boolean {
+  const msg = `${(e as { message?: string }).message ?? ""} ${(e as { stderr?: string }).stderr ?? ""}`;
+  return /device '.*' not found|no devices\/emulators found|device offline|device not found|error: closed/i.test(msg);
 }
 
 export function parseDevices(out: string): DeviceInfo[] {

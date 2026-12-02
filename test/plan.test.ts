@@ -24,7 +24,18 @@ describe("plan steps (Turkish and English)", () => {
     ["Open the app", ["stop", "launch"]],
     ["Uygulamayı kapat", ["stop"]],
     ['"Ayarlar" sekmesine dokun', [{ tap: "Ayarlar" }]],
-    ["Ayarlar sekmesine dokun", [{ tap: "Ayarlar sekmesine" }]],
+    ["Ayarlar sekmesine dokun", [{ tap: "Ayarlar" }]],
+    ['"Rutinler" sekmesine git', [{ tap: "Rutinler" }]],
+    ["Rutinler sekmesini aç", [{ tap: "Rutinler" }]],
+    ['Open the "Routines" tab', [{ tap: "Routines" }]],
+    ["Ayarlar'a gir", [{ tap: "Ayarlar" }]],
+    ['"Bildirimler" anahtarını kapat', [{ tap: "Bildirimler" }]],
+    ['"Ad" alanına "Sabah" yazın', [{ type: { into: "Ad", text: "Sabah" } }]],
+    ['"Kaydedildi" mesajını bekle', [{ wait_for: "Kaydedildi" }]],
+    ['"Sil" düğmesine uzun bas', [{ tap: "Sil", long: true }]],
+    ["Geri tuşuna 2 kez bas", ["back", "back"]],
+    ['"Kaydet"e dokun (20 sn içinde)', [{ tap: "Kaydet", timeout: 20000 }]],
+    ['Tap "Save" (within 5 s) (optional)', [{ tap: "Save", timeout: 5000, optional: true }]],
     ['Tap "Log in"', [{ tap: "Log in" }]],
     ['"Yaz ya da konuş" alanına "feneri aç" yaz ve gönder', [{ type: { into: "Yaz ya da konuş", text: "feneri aç", submit: true } }]],
     ['Mesaj alanına "merhaba" yaz', [{ type: { into: "Mesaj alanına", text: "merhaba" } }]],
@@ -49,8 +60,12 @@ describe("plan steps (Turkish and English)", () => {
     expect(parseStep(line)).toEqual(steps);
   });
 
-  it("returns undefined for lines it can't read", () => {
+  it("returns undefined for lines it can't read, and never guesses a command", () => {
     expect(parseStep("Biraz düşün")).toBeUndefined();
+    // Without a "Komut:" marker, "Feneri aç" is not a step: a goal isn't silently turned into a chat message.
+    expect(parseStep("Feneri aç", "Lala'ya yaz")).toBeUndefined();
+    expect(parseStep("Komut: Feneri aç", "Mesaj")).toEqual([{ command: "Feneri aç", into: "Mesaj" }]);
+    expect(() => parseStep("Komut: Feneri aç")).toThrow("komut alanı");
   });
 });
 
@@ -66,6 +81,9 @@ describe("plan checks", () => {
     ["alarm kurulu", [{ device: { alarm: "set" } }]],
     ["müzik çalıyor", [{ device: { media: "playing" } }]],
     ["Wi-Fi kapalı", [{ device: { wifi: "off" } }]],
+    ["Wi-Fi bağlı", [{ device: { wifi: "on" } }]],
+    ["Wi-Fi bağlı değil", [{ device: { wifi: "off" } }]],
+    ["ses ayarları sayfası açık", [{ expect: "ses ayarları sayfası açık" }]],
     ["Bluetooth açık", [{ device: { bluetooth: "on" } }]],
     ["uçak modu açık", [{ device: { airplane: "on" } }]],
     ['bildirim "Hatırlatma"', [{ device: { notification: "Hatırlatma" } }]],
@@ -81,6 +99,34 @@ describe("plan checks", () => {
     ["arama sonuçlarında Kişilik çıkıyor", [{ expect: "arama sonuçlarında Kişilik çıkıyor" }]],
   ])("Kontrol: %s", (text, steps) => {
     expect(parseCheck(text, false)).toEqual(steps);
+  });
+});
+
+describe("plan checks that can't be read from the screen", () => {
+  it.each(["ekran parlaklığı arttı", "volume is higher"])("Kontrol: %s → error with a hint", (t) => {
+    expect(() => parseCheck(t, false)).toThrow("around a command");
+  });
+});
+
+describe("command lists and cleanup", () => {
+  it("each Komut: line of a plain list is its own test; unmarked goals are errors", () => {
+    const plan = parsePlan(
+      'uygulama: com.example.assistant\nkomut alanı: "Mesaj"\n- Komut: Feneri aç\n- Kontrol: "Tamam" görünüyor\n- Komut: Sesi %10 azalt\n',
+    );
+    expect(plan.tests.map((t) => t.title)).toEqual(["Feneri aç", "Sesi %10 azalt"]);
+    expect(plan.tests[0]!.flow.steps).toEqual(["launch", { command: "Feneri aç", into: "Mesaj", verify: false }, { see: "Tamam" }]);
+    expect(() => parsePlan('uygulama: a.b.c\nkomut alanı: "Mesaj"\n- 3 farklı rutin oluştur\n')).toThrow("write `Komut: …`");
+  });
+
+  it("reads Komut: / Kontrol: lines without list markers", () => {
+    const plan = parsePlan('uygulama: a.b.c\nkomut alanı: "Mesaj"\n\nKomut: Feneri aç\nKontrol: "Tamam" görünüyor\nKomut: Feneri kapat\n');
+    expect(plan.tests.map((t) => t.title)).toEqual(["Feneri aç", "Feneri kapat"]);
+    expect(plan.tests[0]!.flow.steps.at(-1)).toEqual({ see: "Tamam" });
+  });
+
+  it("runs ## Temizlik / ## Cleanup last", () => {
+    const plan = parsePlan("app: a.b.c\n## Cleanup\n1. Open the app\n## Main\n1. Open the app\n");
+    expect(plan.tests.map((t) => t.title)).toEqual(["Main", "Cleanup"]);
   });
 });
 
@@ -175,6 +221,8 @@ describe("device state parsers", () => {
   it("reads media, switches and notifications", () => {
     expect(parseMediaPlaying("state=PlaybackState {state=3, position=0}")).toBe("playing");
     expect(parseMediaPlaying("state=PlaybackState {state=2, position=0}")).toBe("stopped");
+    expect(parseMediaPlaying("state=PlaybackState {state=PLAYING(3), position=0}")).toBe("playing");
+    expect(parseMediaPlaying("state=PlaybackState {state=PAUSED(2), position=0}")).toBe("stopped");
     expect(parseOnOff("1\n")).toBe("on");
     expect(parseOnOff("2")).toBe("on");
     expect(parseOnOff("0")).toBe("off");

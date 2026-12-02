@@ -15,6 +15,24 @@ export const DeviceCheckSchema = z
     wifi: z.enum(["on", "off"]).optional(),
     bluetooth: z.enum(["on", "off"]).optional(),
     airplane: z.enum(["on", "off"]).optional(),
+    /** Mobile data, do-not-disturb, location, NFC. */
+    data: z.enum(["on", "off"]).optional(),
+    dnd: z.enum(["on", "off"]).optional(),
+    location: z.enum(["on", "off"]).optional(),
+    nfc: z.enum(["on", "off"]).optional(),
+    /** Ringer mode. */
+    ringer: z.enum(["normal", "vibrate", "silent"]).optional(),
+    /** Absolute levels as a percentage ("40%"); matched within ±5 points. */
+    brightness: z
+      .string()
+      .regex(/^\d{1,3}%$/)
+      .optional(),
+    volume: z
+      .string()
+      .regex(/^\d{1,3}%$/)
+      .optional(),
+    /** Battery charging state. */
+    charging: z.enum(["yes", "no"]).optional(),
     /** A posted notification contains this text (case-insensitive). */
     notification: z.string().min(1).optional(),
     /** This package / bundle id is in the foreground. */
@@ -25,6 +43,32 @@ export const DeviceCheckSchema = z
 export type DeviceCheck = z.infer<typeof DeviceCheckSchema>;
 
 export type DeviceCheckKind = keyof DeviceCheck;
+/** Everything a driver can read (brightness / volume readings also carry the raw level). */
+export type StateKind = DeviceCheckKind;
+
+/** States a test may change on the device (and that are restored after the plan). */
+export const DeviceSetSchema = z
+  .object({
+    airplane: z.enum(["on", "off"]).optional(),
+    wifi: z.enum(["on", "off"]).optional(),
+    bluetooth: z.enum(["on", "off"]).optional(),
+    data: z.enum(["on", "off"]).optional(),
+    dnd: z.enum(["on", "off"]).optional(),
+    brightness: z
+      .string()
+      .regex(/^\d{1,3}%$/)
+      .optional(),
+    volume: z
+      .string()
+      .regex(/^\d{1,3}%$/)
+      .optional(),
+    /** "on" locks the screen (screen off), "off" wakes it and dismisses a swipe lock. */
+    lock: z.enum(["on", "off"]).optional(),
+  })
+  .strict()
+  .refine((c) => Object.values(c).filter((v) => v !== undefined).length === 1, "set: needs exactly one setting");
+export type DeviceSet = z.infer<typeof DeviceSetSchema>;
+export type DeviceSetKind = keyof DeviceSet;
 
 export function checkKind(c: DeviceCheck): { kind: DeviceCheckKind; want: string } {
   const [kind, want] = Object.entries(c).find(([, v]) => v !== undefined) as [DeviceCheckKind, string];
@@ -41,11 +85,14 @@ export interface DeviceReading {
   value: string;
   /** For `notification`: whether the text was found. */
   found?: boolean;
+  /** For brightness / volume: the level as a percentage of its range. */
+  percent?: number;
 }
 
 export function matches(c: DeviceCheck, r: DeviceReading): boolean {
   const { kind, want } = checkKind(c);
   if (kind === "notification") return r.found === true;
+  if (kind === "brightness" || kind === "volume") return r.percent !== undefined && Math.abs(r.percent - Number.parseInt(want, 10)) <= 5;
   if (kind === "alarm" && want !== "set" && want !== "none") return r.value === normaliseTime(want);
   if (kind === "alarm" && want === "set") return r.value !== "none";
   return r.value === want;
@@ -97,9 +144,41 @@ export function parseNextAlarm(dump: string, user = 0): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-/** `dumpsys media_session`: any session in state 3 (PLAYING). */
+/** `cmd media_session volume --stream 3 --get`: "volume is 3 in range [0..15]" → 3 (and its max). */
+export function parseVolume(out: string): number | undefined {
+  return parseVolumeRange(out)?.value;
+}
+
+export function parseVolumeRange(out: string): { value: number; max: number } | undefined {
+  const m = out.match(/volume is (\d+) in range \[(\d+)\.\.(\d+)\]/);
+  return m ? { value: Number(m[1]), max: Number(m[3]) } : undefined;
+}
+
+/** `dumpsys battery`: level and whether any charger is connected. */
+export function parseBattery(dump: string): { level: number; charging: boolean } | undefined {
+  const level = dump.match(/^\s*level:\s*(\d+)/m);
+  if (!level) return undefined;
+  const charging = /^\s*(AC|USB|Wireless|Dock) powered:\s*true/im.test(dump);
+  return { level: Number(level[1]), charging };
+}
+
+/** `settings get global mode_ringer`: 0 silent, 1 vibrate, 2 normal. */
+export function parseRinger(v: string): "normal" | "vibrate" | "silent" | undefined {
+  return ({ "0": "silent", "1": "vibrate", "2": "normal" } as Record<string, "normal" | "vibrate" | "silent">)[v.trim()];
+}
+
+/** `dumpsys nfc`: "mState=on" / "mState=off" (Samsung and AOSP). */
+export function parseNfc(dump: string): "on" | "off" | undefined {
+  const m = dump.match(/mState=(on|off)/i);
+  return m ? (m[1]!.toLowerCase() as "on" | "off") : undefined;
+}
+
+/**
+ * `dumpsys media_session`: any session in state 3 (PLAYING). Older builds print "state=3", newer
+ * ones "state=PLAYING(3)".
+ */
 export function parseMediaPlaying(dump: string): "playing" | "stopped" {
-  return /PlaybackState\s*\{\s*state=3\b/.test(dump) ? "playing" : "stopped";
+  return /PlaybackState\s*\{\s*state=(?:3\b|PLAYING\b)/.test(dump) ? "playing" : "stopped";
 }
 
 /** `settings get global wifi_on|bluetooth_on|airplane_mode_on`: "0" off, anything else (1, 2) on. */

@@ -10,6 +10,7 @@ const STATUS_LABEL: Record<string, string> = {
   blocked: "Blocked",
   skipped: "Skipped",
   running: "Running",
+  review: "Needs review",
 };
 
 function stepRow(s: StepResult): string {
@@ -86,9 +87,9 @@ main{max-width:920px;margin:0 auto;padding:32px 16px 64px}h1{font-size:22px;marg
 .run{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:24px}
 h2{font-size:18px;margin:0 0 12px}h2 small{color:var(--muted);font-weight:400;font-size:13px;margin-left:6px}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px 16px;margin:0 0 16px}.stat dt{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em}.stat dd{margin:0}
-.pill{display:inline-block;padding:1px 10px;border-radius:999px;font-weight:600;font-size:13px;color:#fff}.pill.passed{background:var(--pass)}.pill.failed{background:var(--fail)}.pill.uncertain{background:var(--warn)}.pill.blocked{background:var(--block)}
+.pill{display:inline-block;padding:1px 10px;border-radius:999px;font-weight:600;font-size:13px;color:#fff}.pill.passed{background:var(--pass)}.pill.failed{background:var(--fail)}.pill.uncertain{background:var(--warn)}.pill.blocked{background:var(--block)}.pill.review{background:#6b5bd6}
 .steps{list-style:none;margin:0;padding:0}.step{display:flex;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
-.dot{flex:none;width:10px;height:10px;border-radius:50%;margin-top:7px;background:var(--skip)}.passed .dot{background:var(--pass)}.failed .dot{background:var(--fail)}.uncertain .dot{background:var(--warn)}.blocked .dot{background:var(--block)}
+.dot{flex:none;width:10px;height:10px;border-radius:50%;margin-top:7px;background:var(--skip)}.passed .dot{background:var(--pass)}.failed .dot{background:var(--fail)}.uncertain .dot{background:var(--warn)}.blocked .dot{background:var(--block)}.review .dot{background:#6b5bd6}
 .skipped{color:var(--muted)}.body{min-width:0;flex:1}.line{display:flex;flex-wrap:wrap;gap:6px;align-items:baseline}.num{color:var(--muted);font-variant-numeric:tabular-nums;min-width:1.6em}.name{font-weight:500;overflow-wrap:anywhere}
 .badge{font-size:11px;padding:0 7px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}.layer-jev{border-color:var(--warn);color:var(--warn)}.layer-cache{border-color:var(--pass);color:var(--pass)}.layer-claude{border-color:var(--block);color:var(--block)}.healed{border-color:var(--block);color:var(--block)}
 .detail{color:var(--fail)}.passed .detail{color:var(--muted)}.meta{color:var(--muted);font-size:13px}code,pre{background:var(--code);border-radius:6px;font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}code{padding:0 4px}pre{padding:12px;overflow:auto;white-space:pre-wrap}

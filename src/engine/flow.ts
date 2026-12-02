@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import YAML from "yaml";
 import { z } from "zod";
-import { type DeviceCheck, DeviceCheckSchema, describeCheck } from "../device/state.js";
+import { type DeviceCheck, DeviceCheckSchema, type DeviceSet, DeviceSetSchema, describeCheck } from "../device/state.js";
 
 const Selector = z
   .object({ id: z.string().optional(), text: z.string().optional(), desc: z.string().optional() })
@@ -26,7 +26,7 @@ export type Step =
   | "hide_keyboard"
   | { launch: string }
   | { open: string }
-  | { tap: Target; scroll?: boolean; optional?: boolean; timeout?: number }
+  | { tap: Target; long?: boolean; scroll?: boolean; optional?: boolean; timeout?: number }
   | { type: { into: Target; text: string; submit?: boolean }; scroll?: boolean; optional?: boolean; timeout?: number }
   | { swipe: "up" | "down" | "left" | "right" }
   | { key: string }
@@ -36,6 +36,15 @@ export type Step =
   | { not_see: string; optional?: boolean; timeout?: number }
   | { expect: string; optional?: boolean; timeout?: number }
   | { device: DeviceCheck; optional?: boolean; timeout?: number }
+  | { command: string; into: Target; verify?: boolean; optional?: boolean; timeout?: number }
+  | { goal: string; max_steps?: number; optional?: boolean; timeout?: number }
+  | { log: string; tag?: string; absent?: boolean; optional?: boolean; timeout?: number }
+  | { response_within: number; optional?: boolean }
+  | { visual: string }
+  | { manual: string }
+  | { set: DeviceSet }
+  | { share: string }
+  | { notify: { title: string; text: string } }
   | { allow_risky: true }
   | { run: string }
   | { if_visible: string; then: Step[]; else?: Step[] };
@@ -46,7 +55,8 @@ export const StepSchema: z.ZodType<Step> = z.lazy(() =>
     z.object({ launch: z.string().min(1) }).strict(),
     /** Open a URL or deep link in the flow's app (a new tab in browsers). */
     z.object({ open: z.string().min(1) }).strict(),
-    z.object({ tap: Target, scroll: z.boolean().optional(), ...common }).strict(),
+    /** `long: true` presses and holds (≈0.9 s) instead of tapping. */
+    z.object({ tap: Target, long: z.boolean().optional(), scroll: z.boolean().optional(), ...common }).strict(),
     z
       .object({
         type: z.object({ into: Target, text: z.string(), submit: z.boolean().optional() }).strict(),
@@ -65,6 +75,35 @@ export const StepSchema: z.ZodType<Step> = z.lazy(() =>
     z.object({ expect: z.string().min(1), ...common }).strict(),
     /** Deterministic: a device state (flashlight, phone call, alarm, media, Wi-Fi, …) read from the device. */
     z.object({ device: DeviceCheckSchema, ...common }).strict(),
+    /**
+     * Send a command to an assistant-style app (type into `into` and submit), then check its result:
+     * a device state or level when the command implies one ("Feneri aç", "Sesi azalt"), otherwise Jev
+     * checks the reply says it was done.
+     */
+    z.object({ command: z.string().min(1), into: Target, verify: z.boolean().optional(), ...common }).strict(),
+    /**
+     * Experimental: reach a goal without written steps. On every screen Jev says whether the goal is
+     * done and picks the next action (tap, type a quoted text from the goal, scroll, back). Bounded by
+     * `max_steps`; risky actions are still blocked.
+     */
+    z.object({ goal: z.string().min(1), max_steps: z.number().int().min(1).max(40).optional(), ...common }).strict(),
+    /**
+     * A log line (Android logcat since the test started) contains `log`; `tag` narrows it to one
+     * logcat tag; `absent: true` checks the line never appeared.
+     */
+    z.object({ log: z.string().min(1), tag: z.string().min(1).optional(), absent: z.boolean().optional(), ...common }).strict(),
+    /** A check only a person or Claude can judge from a screenshot: the screenshot is queued for review, the run goes on. */
+    z.object({ visual: z.string().min(1) }).strict(),
+    /** Something the runner can't do (voice, headphones, real calls): listed for a person to do and mark. */
+    z.object({ manual: z.string().min(1) }).strict(),
+    /** Change a device setting (restored after a plan): airplane, wifi, bluetooth, data, dnd, brightness %, volume %, lock. */
+    z.object({ set: DeviceSetSchema }).strict(),
+    /** Share plain text to the flow's app, as from another app's share sheet. */
+    z.object({ share: z.string().min(1) }).strict(),
+    /** Post a test notification (title + text). */
+    z.object({ notify: z.object({ title: z.string().min(1), text: z.string().min(1) }).strict() }).strict(),
+    /** The app's reply to the last command appeared within this many milliseconds of sending it. */
+    z.object({ response_within: z.number().int().min(1).max(120_000), optional: z.boolean().optional() }).strict(),
     /** Allow the next tap/type even if Jev flags it as risky (the user must opt in explicitly). */
     z.object({ allow_risky: z.literal(true) }).strict(),
     /** Inline another flow file's steps (path relative to this flow). */
@@ -159,7 +198,7 @@ export function describeStep(step: Step): string {
   const opt = "optional" in step && step.optional ? " (optional)" : "";
   if ("launch" in step) return `launch ${step.launch}`;
   if ("open" in step) return `open ${step.open}`;
-  if ("tap" in step) return `tap ${describeTarget(step.tap)}${opt}`;
+  if ("tap" in step) return `${step.long ? "long press" : "tap"} ${describeTarget(step.tap)}${opt}`;
   if ("type" in step) return `type into ${describeTarget(step.type.into)}${step.type.submit ? " + submit" : ""}${opt}`;
   if ("swipe" in step) return `swipe ${step.swipe}`;
   if ("key" in step) return `key ${step.key}`;
@@ -169,6 +208,15 @@ export function describeStep(step: Step): string {
   if ("not_see" in step) return `not see "${step.not_see}"${opt}`;
   if ("expect" in step) return `expect "${step.expect}"${opt}`;
   if ("device" in step) return `device ${describeCheck(step.device)}${opt}`;
+  if ("command" in step) return `command "${step.command}"${opt}`;
+  if ("goal" in step) return `goal "${step.goal}"${opt}`;
+  if ("log" in step) return `log${step.absent ? " never has" : " has"} "${step.log}"${step.tag ? ` (tag ${step.tag})` : ""}${opt}`;
+  if ("visual" in step) return `visual check: ${step.visual}`;
+  if ("manual" in step) return `manual: ${step.manual}`;
+  if ("set" in step) return `set ${Object.entries(step.set).map(([k, v]) => `${k} ${v}`)[0]}`;
+  if ("share" in step) return `share "${step.share.slice(0, 40)}"`;
+  if ("notify" in step) return `notify "${step.notify.title}"`;
+  if ("response_within" in step) return `reply within ${step.response_within / 1000} s${opt}`;
   if ("run" in step) return `run ${step.run}`;
   if ("if_visible" in step) return `if visible "${step.if_visible}"`;
   return "allow risky";

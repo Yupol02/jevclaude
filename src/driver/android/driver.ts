@@ -2,14 +2,19 @@ import type { ChildProcess } from "node:child_process";
 import type { UiElement, UiSnapshot } from "../../core/uitree.js";
 import { findWebContainer, mergeWebPage, urlHint } from "../../core/web.js";
 import {
-  type DeviceCheckKind,
   type DeviceReading,
+  type DeviceSetKind,
   notificationContains,
+  parseBattery,
   parseCallState,
   parseMediaPlaying,
   parseNextAlarm,
+  parseNfc,
   parseOnOff,
+  parseRinger,
   parseTorch,
+  parseVolumeRange,
+  type StateKind,
 } from "../../device/state.js";
 import { type Driver, sleep } from "../types.js";
 import { Adb, findCrashes } from "./adb.js";
@@ -48,7 +53,34 @@ export class AndroidDriver implements Driver {
   private lastTypedWeb = false;
   private recorder?: ChildProcess;
 
+  /** UiAutomator2 was in use and got lost (USB drop): worth trying to bring it back between tests. */
+  private uia2Lost = false;
+
   private constructor(private readonly adb: Adb) {}
+
+  /**
+   * Called between tests: if a USB drop pushed the driver onto the slow `uiautomator dump` path,
+   * try to bring the UiAutomator2 server back (the device is usually reachable again by then).
+   */
+  async recover(): Promise<boolean> {
+    if (this.uia2 || !this.uia2Lost) return false;
+    if (!(await this.adb.waitForDevice(20_000))) return false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const c = new Uia2Client(this.adb);
+      try {
+        await stopUia2Server(this.adb);
+        await c.start();
+        this.uia2 = c;
+        this.uia2Lost = false;
+        this.log("UiAutomator2 server is back");
+        return true;
+      } catch {
+        await c.stop().catch(() => {});
+        await sleep(2_000);
+      }
+    }
+    return false;
+  }
 
   static async connect(serial: string, backend: AndroidBackend = "auto", log: (m: string) => void = () => {}): Promise<AndroidDriver> {
     const d = new AndroidDriver(new Adb(serial));
@@ -71,6 +103,7 @@ export class AndroidDriver implements Driver {
         } catch (e) {
           if (backend === "uia2") throw e;
           log(`UiAutomator2 server unavailable (${(e as Error).message}); falling back to uiautomator dump`);
+          d.uia2Lost = true; // installed but not answering (often a USB blip): try again between tests
         }
       } else if (backend === "uia2") {
         throw new Error("UiAutomator2 server is not installed; run `jevclaude setup android`");
@@ -135,15 +168,23 @@ export class AndroidDriver implements Driver {
       try {
         return parseAndroidXml(await this.uia2.source());
       } catch (e) {
-        // The server dies when USB drops or the instrumentation is killed. Restart it once; if that
-        // fails, use uiautomator dump for the rest of the run instead of timing out on every read.
+        // The server dies when USB drops or the instrumentation is killed. Wait for the device and
+        // restart it (twice); if that fails, use uiautomator dump for the rest of the run instead of
+        // timing out on every read. (Restarting at once, while USB was still gone, gave up too early.)
         try {
-          await this.uia2.start();
+          await this.adb.waitForDevice(20_000);
+          try {
+            await this.uia2.start();
+          } catch {
+            await sleep(1_500);
+            await this.uia2.start();
+          }
           return parseAndroidXml(await this.uia2.source());
         } catch {
           this.log(`UiAutomator2 server stopped answering (${(e as Error).message.slice(0, 80)}); switching to uiautomator dump`);
           await this.uia2.stop().catch(() => {});
           this.uia2 = undefined;
+          this.uia2Lost = true;
           await stopUia2Server(this.adb);
         }
       }
@@ -279,12 +320,29 @@ export class AndroidDriver implements Driver {
     return this.adb.foregroundPackage().catch(() => undefined);
   }
 
+  /** Logs are read from this moment on (no `logcat -c`: the user's own log buffer is never wiped). */
+  private logSince?: string;
+
   async markLogs() {
-    await this.adb.clearLogcat().catch(() => {});
+    this.logSince = await this.adb.logTime().catch(() => undefined);
   }
 
   async crashLogs(app: string) {
-    return findCrashes(await this.adb.logcatErrors(400).catch(() => ""), app);
+    const log = this.logSince
+      ? await this.adb.logcatSince(this.logSince, { level: "E" }).catch(() => "")
+      : await this.adb.logcatErrors(400).catch(() => "");
+    return findCrashes(log, app);
+  }
+
+  async readLogs(opts: { tag?: string; app?: string; level?: "E" | "W" | "I" | "D" | "V" } = {}): Promise<string> {
+    if (!this.logSince) await this.markLogs();
+    const pid = opts.app ? await this.adb.pidOf(opts.app) : undefined;
+    if (opts.app && !pid) return "";
+    return this.adb.logcatSince(this.logSince!, {
+      ...(opts.tag ? { tag: opts.tag } : {}),
+      ...(pid ? { pid } : {}),
+      ...(opts.level ? { level: opts.level } : {}),
+    });
   }
 
   screenshot() {
@@ -304,7 +362,7 @@ export class AndroidDriver implements Driver {
     return path;
   }
 
-  async readDeviceState(kind: DeviceCheckKind, want: string): Promise<DeviceReading | undefined> {
+  async readDeviceState(kind: StateKind, want: string): Promise<DeviceReading | undefined> {
     const sh = (cmd: string[]) => this.adb.shell(cmd, 10_000);
     switch (kind) {
       case "torch": {
@@ -331,7 +389,153 @@ export class AndroidDriver implements Driver {
       }
       case "app":
         return { value: (await this.foregroundApp()) ?? "unknown" };
+      case "brightness": {
+        const v = (await sh(["settings", "get", "system", "screen_brightness"])).trim();
+        return /^\d+$/.test(v) ? { value: v, percent: Math.round((Number(v) / BRIGHTNESS_MAX) * 100) } : undefined;
+      }
+      case "volume": {
+        const r = parseVolumeRange(await sh(["cmd", "media_session", "volume", "--stream", "3", "--get"]));
+        return r ? { value: String(r.value), percent: Math.round((r.value / (r.max || 1)) * 100) } : undefined;
+      }
+      case "data":
+        return { value: parseOnOff(await sh(["settings", "get", "global", "mobile_data"])) };
+      case "dnd":
+        return { value: parseOnOff(await sh(["settings", "get", "global", "zen_mode"])) };
+      case "location":
+        return { value: parseOnOff(await sh(["settings", "get", "secure", "location_mode"])) };
+      case "nfc": {
+        const v = parseNfc(await sh(["dumpsys", "nfc"]).catch(() => ""));
+        return v ? { value: v } : undefined;
+      }
+      case "charging": {
+        const b = parseBattery(await sh(["dumpsys", "battery"]));
+        return b ? { value: b.charging ? "yes" : "no", percent: b.level } : undefined;
+      }
+      case "ringer": {
+        const v = parseRinger(await sh(["settings", "get", "global", "mode_ringer"]));
+        return v ? { value: v } : undefined;
+      }
     }
+  }
+
+  /** Change a device setting for a test step (`set:`); the plan restores everything afterwards. */
+  async setDeviceState(kind: DeviceSetKind, value: string): Promise<void> {
+    const sh = (cmd: string[]) => this.adb.shell(cmd, 10_000);
+    const on = value === "on";
+    switch (kind) {
+      case "airplane":
+        await sh(["cmd", "connectivity", "airplane-mode", on ? "enable" : "disable"]);
+        return;
+      case "wifi":
+        await sh(["svc", "wifi", on ? "enable" : "disable"]);
+        return;
+      case "bluetooth":
+        await sh(["cmd", "bluetooth_manager", on ? "enable" : "disable"]).catch(() => sh(["svc", "bluetooth", on ? "enable" : "disable"]));
+        return;
+      case "data":
+        await sh(["svc", "data", on ? "enable" : "disable"]);
+        return;
+      case "dnd":
+        await sh(["cmd", "notification", "set_dnd", on ? "on" : "off"]);
+        return;
+      case "brightness": {
+        await sh(["settings", "put", "system", "screen_brightness_mode", "0"]);
+        const v = Math.max(1, Math.round((Number.parseInt(value, 10) / 100) * BRIGHTNESS_MAX));
+        await sh(["settings", "put", "system", "screen_brightness", String(v)]);
+        return;
+      }
+      case "volume": {
+        const r = parseVolumeRange(await sh(["cmd", "media_session", "volume", "--stream", "3", "--get"]));
+        const v = Math.round((Number.parseInt(value, 10) / 100) * (r?.max ?? 15));
+        await sh(["cmd", "media_session", "volume", "--stream", "3", "--set", String(v)]);
+        return;
+      }
+      case "lock":
+        if (on) await this.adb.key("KEYCODE_SLEEP");
+        else {
+          await this.adb.key("KEYCODE_WAKEUP");
+          await sh(["wm", "dismiss-keyguard"]).catch(() => {});
+        }
+        return;
+    }
+  }
+
+  /** The settings a plan may change, as raw values, so they can be put back exactly. */
+  async saveSettings(): Promise<Record<string, string>> {
+    const get = async (ns: string, key: string) => (await this.adb.shell(["settings", "get", ns, key]).catch(() => "")).trim();
+    const vol = parseVolumeRange(await this.adb.shell(["cmd", "media_session", "volume", "--stream", "3", "--get"]).catch(() => ""));
+    return {
+      airplane: await get("global", "airplane_mode_on"),
+      wifi: await get("global", "wifi_on"),
+      bluetooth: await get("global", "bluetooth_on"),
+      data: await get("global", "mobile_data"),
+      dnd: await get("global", "zen_mode"),
+      brightness: await get("system", "screen_brightness"),
+      brightnessMode: await get("system", "screen_brightness_mode"),
+      volume: vol ? String(vol.value) : "",
+      ringer: await get("global", "mode_ringer"),
+    };
+  }
+
+  /** Put back whatever changed since saveSettings(). Returns what was restored. */
+  async restoreSettings(saved: Record<string, string>): Promise<string[]> {
+    const now = await this.saveSettings();
+    const restored: string[] = [];
+    const onOff = (v: string) => (parseOnOff(v) === "on" ? "on" : "off");
+    for (const key of ["airplane", "wifi", "bluetooth", "data", "dnd"] as const) {
+      if (saved[key] && onOff(saved[key]!) !== onOff(now[key] ?? "")) {
+        await this.setDeviceState(key, onOff(saved[key]!)).catch(() => {});
+        restored.push(`${key} ${onOff(saved[key]!)}`);
+      }
+    }
+    const sh = (cmd: string[]) => this.adb.shell(cmd, 10_000).catch(() => "");
+    if (saved.brightness && saved.brightness !== now.brightness) {
+      await sh(["settings", "put", "system", "screen_brightness", saved.brightness]);
+      restored.push(`brightness ${saved.brightness}`);
+    }
+    if (saved.brightnessMode && saved.brightnessMode !== now.brightnessMode) {
+      await sh(["settings", "put", "system", "screen_brightness_mode", saved.brightnessMode]);
+      restored.push(`auto brightness ${saved.brightnessMode === "1" ? "on" : "off"}`);
+    }
+    if (saved.ringer && saved.ringer !== now.ringer) {
+      const mode = ({ "0": "SILENT", "1": "VIBRATE", "2": "NORMAL" } as Record<string, string>)[saved.ringer];
+      if (mode) {
+        // Applies a moment later on Samsung; one retry if it didn't stick.
+        await sh(["cmd", "audio", "set-ringer-mode", mode]);
+        await sleep(800);
+        if ((await sh(["settings", "get", "global", "mode_ringer"])).trim() !== saved.ringer)
+          await sh(["cmd", "audio", "set-ringer-mode", mode]);
+        restored.push(`ringer ${mode.toLowerCase()}`);
+      }
+    }
+    if (saved.volume && saved.volume !== now.volume) {
+      await sh(["cmd", "media_session", "volume", "--stream", "3", "--set", saved.volume]);
+      restored.push(`media volume ${saved.volume}`);
+    }
+    return restored;
+  }
+
+  /** Share plain text to an app, as if picked from another app's share sheet. */
+  async shareText(text: string, app?: string): Promise<void> {
+    const q = `'${text.replace(/'/g, "'\\''")}'`;
+    await this.adb.shell([
+      "am",
+      "start",
+      "-a",
+      "android.intent.action.SEND",
+      "-t",
+      "text/plain",
+      "--es",
+      "android.intent.extra.TEXT",
+      q,
+      ...(app ? ["-p", app] : []),
+    ]);
+  }
+
+  /** Post a test notification from the shell (it stays until it is dismissed). */
+  async postNotification(title: string, text: string): Promise<void> {
+    const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+    await this.adb.shell(["cmd", "notification", "post", "-S", "bigtext", "-t", q(title), "jevclaude_test", q(text)]);
   }
 
   async endCall() {
@@ -343,6 +547,9 @@ export class AndroidDriver implements Driver {
     await this.uia2?.stop();
   }
 }
+
+/** `screen_brightness` runs 1–255 on Android (Samsung included). */
+const BRIGHTNESS_MAX = 255;
 
 /** Stop a UiAutomator2 server instrumentation (it blocks `uiautomator dump` while running). */
 async function stopUia2Server(adb: Adb): Promise<void> {

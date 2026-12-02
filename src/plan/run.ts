@@ -1,9 +1,9 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { loadConfig, runnerConfigFrom } from "../config.js";
 import { type ConnectOptions, connectDriver } from "../driver/select.js";
 import { SelectorCache } from "../engine/cache.js";
-import { Runner, type RunnerConfig, type RunResult } from "../engine/runner.js";
+import { Runner, type RunnerConfig, type RunResult, type StepResult } from "../engine/runner.js";
 import { UsageMeter } from "../jev/client.js";
 import { toHtml } from "../report/html.js";
 import { JEV_INPUT_USD_PER_MTOK, type Usage } from "../report/text.js";
@@ -46,7 +46,7 @@ export interface PlanRunResult {
   dir: string;
 }
 
-const ICON: Record<string, string> = { passed: "✓", failed: "✗", uncertain: "?", blocked: "⛔" };
+const ICON: Record<string, string> = { passed: "✓", failed: "✗", uncertain: "?", blocked: "⛔", review: "◐" };
 
 export async function runPlanFile(path: string, opts: PlanRunOptions = {}): Promise<PlanRunResult> {
   const plan = parsePlan(await readPlanText(path));
@@ -82,10 +82,17 @@ export async function runPlan(plan: Plan, label: string, opts: PlanRunOptions = 
     `${new Date().toISOString().replace(/[:.]/g, "-")}-plan-${label.replace(/[^\w.-]+/g, "_")}`,
   );
   await mkdir(dir, { recursive: true });
-  const shots = new Map<RunResult, string>();
+  const shots = new Map<StepResult, string>();
+  // A line per finished test, so a long plan can be followed while it runs.
+  const live = join(dir, "live.md");
+  await writeFile(live, `# ${label} · ${plan.app}\n\n`);
+  // Leave the phone as we found it: settings a test may change are saved now and put back at the end.
+  const saved = await driver.saveSettings?.().catch(() => undefined);
+  let restored: string[] = [];
   try {
     for (const [i, test] of tests.entries()) {
       log(`▶ ${test.title}`);
+      if (i > 0) await driver.recover?.().catch(() => false);
       const runner = new Runner(driver, jev, { config, log: (m) => log(`  ${m}`), cache });
       let r: RunResult;
       try {
@@ -103,15 +110,16 @@ export async function runPlan(plan: Plan, label: string, opts: PlanRunOptions = 
         };
       }
       results.push(r);
-      const stop = r.steps.findLast((s) => s.shot && s.status !== "passed");
       for (const s of r.steps) {
         if (!s.shot) continue;
         const file = join(dir, `test-${String(i + 1).padStart(2, "0")}-step-${String(s.index + 1).padStart(2, "0")}.png`);
         await writeFile(file, s.shot);
-        if (s === stop) shots.set(r, file);
+        shots.set(s, file);
       }
+      await appendFile(live, `- ${ICON[r.status] ?? "?"} ${r.flow} — ${r.status} (${(r.totalMs / 1000).toFixed(1)}s)\n`).catch(() => {});
     }
   } finally {
+    if (saved) restored = (await driver.restoreSettings?.(saved).catch(() => [])) ?? [];
     await driver.close?.();
   }
 
@@ -132,7 +140,9 @@ export async function runPlan(plan: Plan, label: string, opts: PlanRunOptions = 
       2,
     ),
   );
-  const text = formatPlanReport(label, plan, results, usage, (performance.now() - t0) / 1000, { html, shots });
+  let text = formatPlanReport(label, plan, results, usage, (performance.now() - t0) / 1000, { html, shots });
+  if (restored.length) text += `\nRestored device settings: ${restored.join(", ")}`;
+  await appendFile(live, `\nDone: ${results.filter((r) => r.status === "passed").length}/${results.length} passed.\n`).catch(() => {});
   return { plan, results, usage, text, dir };
 }
 
@@ -143,16 +153,25 @@ export function formatPlanReport(
   results: RunResult[],
   usage: Usage | undefined,
   seconds: number,
-  extras: { html?: string; shots?: Map<RunResult, string> } = {},
+  extras: { html?: string; shots?: Map<StepResult, string> } = {},
 ): string {
   const passed = results.filter((r) => r.status === "passed").length;
+  const review = results.filter((r) => r.status === "review").length;
+  const bad = results.length - passed - review;
   const lines = [
-    `${passed}/${results.length} tests passed — ${label} · ${plan.app} · ${results[0]?.device ?? "?"} · ${seconds.toFixed(1)}s`,
+    `${passed}/${results.length} tests passed${bad ? `, ${bad} failed or stopped` : ""}${review ? `, ${review} waiting for review` : ""} — ${label} · ${plan.app} · ${results[0]?.device ?? "?"} · ${seconds.toFixed(1)}s`,
   ];
+  const visual: string[] = [];
+  const manual: string[] = [];
   for (const r of results) {
     lines.push(`${ICON[r.status] ?? "?"} ${r.flow} (${(r.totalMs / 1000).toFixed(1)}s)`);
     for (const n of r.notes ?? []) lines.push(`    note: ${n}`);
-    if (r.status === "passed") continue;
+    for (const st of r.steps.filter((x) => x.status === "review")) {
+      const what = (st.detail ?? st.step).replace(/^for (Claude|you): /, "");
+      if (st.review === "visual") visual.push(`- ${r.flow}: ${what} → ${extras.shots?.get(st) ?? "(no screenshot)"}`);
+      else manual.push(`- [ ] ${r.flow}: ${what}`);
+    }
+    if (r.status === "passed" || r.status === "review") continue;
     const stop = r.steps.findLast((s) => s.status !== "passed" && s.status !== "skipped" && !s.optional);
     if (stop) {
       const meta = [s(stop.probability, "p"), stop.element ? `el=${JSON.stringify(stop.element)}` : ""].filter(Boolean).join(" ");
@@ -160,6 +179,7 @@ export function formatPlanReport(
         `    step ${stop.index + 1}: ${stop.step} → ${stop.status.toUpperCase()}${meta ? ` [${meta}]` : ""}${stop.detail ? ` — ${stop.detail}` : ""}`,
       );
     }
+    if (r.errorLog?.length) lines.push("    app errors in the log:", ...r.errorLog.slice(-6).map((l) => `      ${l.slice(0, 200)}`));
     if (r.crashes.length) lines.push(`    crash: ${r.crashes[0]!.split("\n").slice(0, 3).join(" | ").slice(0, 400)}`);
     if (r.failureScreen)
       lines.push(
@@ -169,15 +189,19 @@ export function formatPlanReport(
           .slice(0, 40)
           .map((l) => `      ${l}`),
       );
-    const shot = extras.shots?.get(r);
+    const shot = stop ? extras.shots?.get(stop) : undefined;
     if (shot) lines.push(`    screenshot: ${shot}`);
   }
+  if (visual.length)
+    lines.push(`Visual checks for you, Claude (${visual.length}): open each screenshot and judge it against its sentence.`, ...visual);
+  if (manual.length)
+    lines.push(`Manual checks for the user (${manual.length}): the runner can't do these (voice, headphones, real calls…).`, ...manual);
   if (usage) {
     const cost = (usage.inputTokens / 1e6) * JEV_INPUT_USD_PER_MTOK;
     lines.push(`Jev: ${usage.calls} calls, ${usage.inputTokens} input tokens (~$${cost.toFixed(5)})`);
   }
   if (extras.html) lines.push(`HTML report: ${extras.html}`);
-  if (passed < results.length) {
+  if (bad > 0) {
     lines.push(
       "Next: UNCERTAIN → judge the screen yourself. FAILED → fix the app or the plan line. BLOCKED → ask the user (risky action, permission dialog or an unapproved call). Re-run only those tests with `only`.",
     );
